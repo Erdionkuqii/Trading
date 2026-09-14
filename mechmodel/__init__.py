@@ -1,0 +1,72 @@
+"""Mech Model & Continuation Model signal analyser for ES / NQ futures.
+
+Signals only - this package never places an order.
+
+Quick start::
+
+    from datetime import datetime, timezone
+    from mechmodel import Engine, EngineConfig, load_csv
+
+    engine = Engine(EngineConfig.for_instrument("ES"))
+    for signal in engine.run(load_csv("es_1m.csv", tz="America/Chicago")):
+        print(signal.describe())
+"""
+
+from .backtest import BacktestReport, Trade, run_backtest, simulate_trade
+from .config import EngineConfig, load_config, save_config
+from .core.candles import Candle, Resampler, format_timeframe, parse_timeframe, resample
+from .core.fvg import FVG, FVGState, FVGTracker, detect_fvgs, is_fvg_unfilled
+from .core.liquidity import LiquidityBook, LiquidityLevel
+from .core.sessions import DEFAULT_SESSIONS, DailyTracker, SessionDef, SessionTracker
+from .core.structure import ImpulseLeg, find_impulse
+from .core.swings import SwingPoint, SwingTracker, detect_swing_points
+from .data import CsvCandleSource, load_csv, synthetic_series, write_csv_candles
+from .engine import Engine
+from .live import LiveRunner, PollingCsvFeed, ReplayFeed
+from .models import ContinuationDetector, MechDetector, SetupState, Signal
+
+__version__ = "1.0.0"
+
+__all__ = [
+    "BacktestReport",
+    "Candle",
+    "ContinuationDetector",
+    "CsvCandleSource",
+    "DEFAULT_SESSIONS",
+    "DailyTracker",
+    "Engine",
+    "EngineConfig",
+    "FVG",
+    "FVGState",
+    "FVGTracker",
+    "ImpulseLeg",
+    "LiquidityBook",
+    "LiquidityLevel",
+    "LiveRunner",
+    "MechDetector",
+    "PollingCsvFeed",
+    "ReplayFeed",
+    "Resampler",
+    "SessionDef",
+    "SessionTracker",
+    "SetupState",
+    "Signal",
+    "SwingPoint",
+    "SwingTracker",
+    "Trade",
+    "__version__",
+    "detect_fvgs",
+    "detect_swing_points",
+    "find_impulse",
+    "format_timeframe",
+    "is_fvg_unfilled",
+    "load_config",
+    "load_csv",
+    "parse_timeframe",
+    "resample",
+    "run_backtest",
+    "save_config",
+    "simulate_trade",
+    "synthetic_series",
+    "write_csv_candles",
+]

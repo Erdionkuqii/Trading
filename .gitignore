@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# local data and output
+data/*.csv
+!data/README.md
+signals.log
+*.report.json
+trades.csv

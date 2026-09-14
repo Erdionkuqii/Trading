@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mechmodel"
+version = "1.0.0"
+description = "Mech Model & Continuation Model signal analyser for ES/NQ futures (signals only, no order execution)"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = []
+
+[project.optional-dependencies]
+yaml = ["PyYAML>=6.0"]
+dev = ["PyYAML>=6.0"]
+
+[project.scripts]
+mechmodel = "mechmodel.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["mechmodel*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
