@@ -5,6 +5,7 @@ from datetime import timedelta
 
 from mechmodel.config import EngineConfig
 from mechmodel.core.candles import Candle
+from mechmodel.data.synthetic import synthetic_series
 from mechmodel.engine import Engine
 
 from tests.helpers import START, from_rows, ramp
@@ -70,6 +71,20 @@ class SignalGatingTests(unittest.TestCase):
         engine = Engine(mech_config(signal_cooldown_minutes=600))
         engine.run(doubled)
         self.assertLessEqual(len(engine.signals), 1)
+
+    def test_identical_signals_on_one_bar_are_collapsed(self):
+        """Several external levels can resolve on the same IFVG - one alert."""
+        engine = Engine(EngineConfig.for_instrument("ES"))
+        engine.run(list(synthetic_series(START, minutes=6 * 24 * 60, seed=11)))
+        seen = set()
+        for signal in engine.signals:
+            key = (signal.model, signal.direction, signal.ts, signal.entry, signal.stop)
+            self.assertNotIn(key, seen, "duplicate signal emitted")
+            seen.add(key)
+        self.assertTrue(
+            any("duplicate" in reason for _, reason in engine.suppressed),
+            "the scenario should contain at least one collapsed duplicate",
+        )
 
     def test_trade_session_filter(self):
         engine = Engine(mech_config(trade_sessions=("ny_am",)))

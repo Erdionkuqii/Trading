@@ -28,9 +28,10 @@ python -m mechmodel live     --csv data/es_1m_live.csv --notify discord:<webhook
 6. [Python-API](#python-api)
 7. [Datakilder](#datakilder)
 8. [Varslingskanaler](#varslingskanaler)
-9. [Svar på de åpne spørsmålene](#svar-på-de-åpne-spørsmålene)
-10. [Tester](#tester)
-11. [Begrensninger](#begrensninger)
+9. [TradingView](#tradingview)
+10. [Svar på de åpne spørsmålene](#svar-på-de-åpne-spørsmålene)
+11. [Tester](#tester)
+12. [Begrensninger](#begrensninger)
 
 ---
 
@@ -118,7 +119,11 @@ mechmodel/
 ├── notify/            console, fil, desktop, Discord, Telegram
 ├── data/              CSV-lesing/skriving, syntetisk generator
 ├── config.py          EngineConfig (alle terskler samlet ett sted)
+├── pine.py            eksport av signaler til TradingView-overlay
 └── cli.py             kommandolinje
+
+tradingview/
+└── mech_model.pine    begge modellene portert til Pine Script v5
 ```
 
 **Ingen look-ahead.** Motoren mates med lukkede 1-minutts candles. En høyere
@@ -161,6 +166,7 @@ Tidsstempler kan være ISO-8601, `YYYY-MM-DD HH:MM:SS` eller epoch
 | `backtest` | Scorer hvert signal mot stop/target, skriver rapport |
 | `levels` | Viser urørt ekstern likviditet og aktive oppsett akkurat nå |
 | `live` | Følger en voksende CSV og varsler ved nye signaler |
+| `export-pine` | Eksporterer funnede signaler som TradingView-overlay |
 | `gen-sample` | Skriver en syntetisk 1m-CSV |
 | `config` | Skriver ut / lagrer effektiv konfigurasjon |
 
@@ -304,6 +310,82 @@ eller motoren (`MultiNotifier.errors` samler feilene).
 
 ---
 
+## TradingView
+
+Det finnes tre veier, og de utelukker ikke hverandre.
+
+### Vei A — Pine-indikator som kjører i TradingView
+
+`tradingview/mech_model.pine` er en port av begge modellene til Pine Script v5.
+Den kjører helt inne i TradingView, så du trenger ingen server og ingen
+datakilde.
+
+1. Åpne Pine Editor i TradingView, lim inn hele fila, klikk **Add to chart**.
+2. Legg den på et **1- eller 3-minutters** ES/NQ-chart. Chart-tidsrammen *er*
+   entry-tidsrammen; 5m, 15m, 1H, 4H og døgn hentes inn automatisk.
+3. Høyreklikk → **Add alert on Mech/Cont** for varsler på mobil, e-post eller
+   webhook. Webhook-URL-en kan peke rett på en Discord-webhook.
+
+Alarmene bruker `alert.freq_once_per_bar_close`, alle tilstandsendringer skjer
+på `barstate.isconfirmed`, og alle høyere tidsrammer hentes med
+`lookahead_off` — et signal som er printet flytter seg ikke.
+
+**Dette er forenklet i forhold til Python-motoren** (bevisst, for at Pine skal
+holde seg lesbar og rask):
+
+| Python | Pine |
+|---|---|
+| inntil 4 parallelle oppsett | ett aktivt oppsett per modell |
+| sporer de 12 siste interne swingene | sporer den siste |
+| timeout i minutter | timeout i *barer* på chart-tidsrammen |
+| impuls måles på 5m med 5m ATR | impuls måles på chart-TF med 5m ATR |
+| entry-TF-prioritet 5m → 3m → 1m | 5m (innstillbar) → chart-TF |
+| full sporlogg per oppsett | statustabell + etikett på signalet |
+
+Backtesten i Python er fortsatt fasiten når du skal måle modellene.
+
+### Vei B — Python som hjerne, TradingView som chart
+
+Motoren i dette repoet kjører på egne data og sender varsler til Discord,
+Telegram, desktop eller fil (se [Varslingskanaler](#varslingskanaler)). Du
+bruker TradingView bare til å se på charten. Dette er veien som gir deg
+backtest-tall, full sporlogg per oppsett og terskler du kan finjustere.
+
+### Vei C — eksporter Python-signalene til charten
+
+```bash
+python -m mechmodel export-pine --csv data/es_1m.csv --out signals.pine
+```
+
+Det skriver en liten Pine-indikator med signalene bakt inn. Lim den inn i Pine
+Editor på **samme symbol og tidsramme** som analysen kjørte på, så tegnes hvert
+entry, stop og target på de ekte candlene. Dette er den raskeste måten å
+kvalitetssikre en backtest på — og å se om Pine-porten og Python-motoren er
+enige.
+
+### Verdt å vite om data
+
+TradingView-symbolene for futures er `CME_MINI:ES1!` og `CME_MINI:NQ1!`
+(kontinuerlige kontrakter). Merk at TradingView-dataene ikke nødvendigvis er
+identiske med det du får fra en datavendor — små forskjeller i wicks gir små
+forskjeller i FVG-grenser, og dermed kan enkelte signaler avvike mellom vei A
+og vei B.
+
+### Meglerplattformer
+
+Pine Script kjører bare i TradingView. Skal modellene inn i en
+meglerplattform, er språket et annet:
+
+| Plattform | Språk | Merknad |
+|---|---|---|
+| NinjaTrader 8 | C# (NinjaScript) | tetteste 1:1-port av tilstandsmaskinen |
+| Sierra Chart | C++ (ACSIL) | rask, men mest arbeid |
+| TradeStation / MultiCharts | EasyLanguage | greit for indikatorer |
+| Tradovate | ingen åpen indikator-API | bruk vei B og varsle til Discord/Telegram |
+| MotiveWave, ATAS | Java / C# | begge har indikator-API |
+
+---
+
 ## Svar på de åpne spørsmålene
 
 **1. Datakilde.** Ikke låst inn. CSV-kontrakten over + `stream()`-protokollen
@@ -330,7 +412,7 @@ hvert som det forlenges i stedet for å arme et nytt oppsett per candle).
 ## Tester
 
 ```bash
-python -m unittest discover -s tests -t .     # 128 tester, ingen avhengigheter
+python -m unittest discover -s tests -t .     # 142 tester, ingen avhengigheter
 # eller: pytest
 ```
 
@@ -348,6 +430,9 @@ Dekker blant annet:
 * at et 1m-trigger holdes igjen mens et gyldig 5m-gap finnes
 * backtest-regnestykket, inkludert pessimistisk antakelse når én candle
   inneholder både stop og target
+* strukturkontroll av Pine-fila: at `ta.*` aldri står inne i en `if`-blokk, at
+  ingen variabel skygger et Pine-navnerom, at nedtellende array-løkker er
+  beskyttet mot tomme arrays, og at ingenting bruker `lookahead_on`
 
 ---
 

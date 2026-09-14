@@ -1,0 +1,632 @@
+//@version=5
+// =============================================================================
+//  Mech Model & Continuation Model - signals only
+//  Port of the Python analyser in this repository (github: mechmodel package).
+//
+//  HOW TO USE
+//    1. Open TradingView -> Pine Editor -> paste this file -> "Add to chart".
+//    2. Run it on a 1-minute or 3-minute ES/NQ chart (the chart timeframe IS
+//       the entry timeframe; everything higher is pulled in automatically).
+//    3. Right-click a signal -> "Add alert on Mech/Cont" to get push, e-mail
+//       or webhook notifications.
+//
+//  WHAT IT DOES NOT DO
+//    It never places an order. It marks entry, stop and target and alerts.
+//
+//  REPAINTING
+//    All state changes happen on closed bars (barstate.isconfirmed) and every
+//    higher timeframe is requested with lookahead_off, so a printed signal
+//    never moves. The forming bar is ignored on purpose.
+// =============================================================================
+indicator("Mech & Continuation Model", shorttitle = "Mech/Cont", overlay = true,
+     max_boxes_count = 500, max_lines_count = 500, max_labels_count = 500)
+
+// ------------------------------------------------------------------- inputs
+gM = "Models"
+useMech    = input.bool(true,  "Mech Model (external -> internal)", group = gM)
+useCont    = input.bool(true,  "Continuation Model (internal -> external)", group = gM)
+showZones  = input.bool(true,  "Draw FVG zones", group = gM)
+showLevels = input.bool(true,  "Draw external liquidity", group = gM)
+showState  = input.bool(true,  "Show state table", group = gM)
+
+gT = "Timeframes"
+tfExt = input.timeframe("15", "External FVG timeframe", group = gT)
+tfMid = input.timeframe("5",  "Internal FVG timeframe (entry / target / retrace)", group = gT)
+use1h = input.bool(true, "1H swing high/low", group = gT)
+use4h = input.bool(true, "4H swing high/low", group = gT)
+
+gS = "Sessions"
+useSess    = input.bool(true, "Session high/low", group = gS)
+sessTz     = input.string("America/New_York", "Timezone", group = gS)
+sessAsia   = input.session("2000-0000", "Asia", group = gS)
+sessLdn    = input.session("0200-0500", "London", group = gS)
+sessNy     = input.session("0930-1100", "New York AM", group = gS)
+usePrevDay = input.bool(true, "Previous day high/low", group = gS)
+onlyInSess = input.bool(false, "Only signal inside these sessions", group = gS)
+
+gE = "Entry"
+pivLen       = input.int(1, "Swing strength (candles each side)", minval = 1, group = gE)
+minGapTicks  = input.float(2, "Minimum FVG size (ticks)", minval = 0, group = gE)
+stopBufTicks = input.float(2, "Stop buffer (ticks)", minval = 0, group = gE)
+preferMidGap = input.bool(true, "Prefer the higher-timeframe gap for entry", group = gE)
+waitSweep    = input.int(90,  "Max bars waiting for the sweep", group = gE)
+waitIfvg     = input.int(60,  "Max bars waiting for the IFVG", group = gE)
+waitRetrace  = input.int(180, "Max bars waiting for the retrace", group = gE)
+gapLookback  = input.int(45,  "Entry gap may be this many bars older than the setup", group = gE)
+minRR        = input.float(1.0, "Minimum R:R", group = gE)
+fbRR         = input.float(1.0, "Fallback target R:R", group = gE)
+minStopTicks = input.float(4,   "Minimum stop (ticks)", group = gE)
+maxStopTicks = input.float(200, "Maximum stop (ticks)", group = gE)
+
+gC = "Continuation"
+legBars   = input.int(60, "Impulse lookback (bars)", group = gC)
+minLegAtr = input.float(2.5, "Minimum impulse (x ATR of the internal timeframe)", group = gC)
+maxRetr   = input.float(0.5, "Maximum retracement inside the impulse", group = gC)
+freshBars = input.int(15, "Impulse extreme must be within N bars", group = gC)
+
+tick    = syminfo.mintick
+minGap  = minGapTicks * tick
+stopBuf = stopBufTicks * tick
+minStop = minStopTicks * tick
+maxStop = maxStopTicks * tick
+
+// -------------------------------------------------------------------- types
+type Zone
+    float top
+    float bot
+    bool  bull
+    int   bar
+    bool  touched
+    bool  inverted
+    bool  dead
+    box   b
+
+type Level
+    float price
+    bool  res      // resistance (above price) vs support (below price)
+    int   prio     // 1 = 15m FVG, 2 = 1H swing, 3 = 4H swing, 4 = session, 5 = prev day
+    string name
+    int   bar
+    line  ln
+
+var array<Zone>  zChart = array.new<Zone>()
+var array<Zone>  zMid   = array.new<Zone>()
+var array<Zone>  zExt   = array.new<Zone>()
+var array<Level> levels = array.new<Level>()
+
+// ------------------------------------------------------------------ helpers
+addZone(array<Zone> arr, float top, float bot, bool bull, color col, bool draw) =>
+    box bx = na
+    if draw and showZones
+        bx := box.new(bar_index, top, bar_index + 1, bot, border_color = col,
+             bgcolor = color.new(col, 88), extend = extend.right)
+    array.push(arr, Zone.new(top, bot, bull, bar_index, false, false, false, bx))
+    if array.size(arr) > 250
+        Zone old = array.shift(arr)
+        if not na(old.b)
+            box.delete(old.b)
+
+// Advance every zone one bar. Returns the inversion (IFVG) seen on this bar.
+updateZones(array<Zone> arr) =>
+    bool invBull = false
+    bool invBear = false
+    float invTop = na
+    float invBot = na
+    int   invBar = na
+    if array.size(arr) > 0
+        for i = 0 to array.size(arr) - 1
+            Zone z = array.get(arr, i)
+            if not z.dead and not z.inverted
+                if z.bull
+                    if close < z.bot
+                        // closed through the far edge -> inverted, now resistance
+                        z.inverted := true
+                        invBull := true
+                        invTop  := z.top
+                        invBot  := z.bot
+                        invBar  := z.bar
+                    else
+                        if low <= z.top
+                            z.touched := true
+                        if low <= z.bot
+                            z.dead := true
+                else
+                    if close > z.top
+                        z.inverted := true
+                        invBear := true
+                        invTop  := z.top
+                        invBot  := z.bot
+                        invBar  := z.bar
+                    else
+                        if high >= z.bot
+                            z.touched := true
+                        if high >= z.top
+                            z.dead := true
+                if (z.inverted or z.dead) and not na(z.b)
+                    box.set_right(z.b, bar_index)
+                    box.set_extend(z.b, extend.none)
+    [invBull, invBear, invTop, invBot, invBar]
+
+// Is a gap of this polarity still alive (not filled, not inverted)?
+hasLiveGap(array<Zone> arr, bool bull, int sinceBar) =>
+    bool found = false
+    if array.size(arr) > 0
+        for i = 0 to array.size(arr) - 1
+            Zone z = array.get(arr, i)
+            if z.bull == bull and not z.dead and not z.inverted and z.bar >= sinceBar
+                found := true
+    found
+
+// Nearest unfilled gap in the trade direction - the Mech take profit.
+nearestGapEdge(array<Zone> arr, float px, bool above, float minDist) =>
+    float best  = na
+    float bestD = 1e12
+    if array.size(arr) > 0
+        for i = 0 to array.size(arr) - 1
+            Zone z = array.get(arr, i)
+            if not z.dead and not z.inverted and not z.touched
+                float edge = above ? z.bot : z.top
+                float d = above ? edge - px : px - edge
+                if d >= minDist and d < bestD
+                    bestD := d
+                    best  := edge
+    best
+
+// The first unfilled gap to retrace into, out of those made inside the leg.
+retraceGapTop(array<Zone> arr, bool bull, int sinceBar) =>
+    float top = na
+    float bot = na
+    int   newest = -1
+    if array.size(arr) > 0
+        for i = 0 to array.size(arr) - 1
+            Zone z = array.get(arr, i)
+            if z.bull == bull and not z.dead and not z.inverted and z.bar >= sinceBar and z.bar > newest
+                newest := z.bar
+                top := z.top
+                bot := z.bot
+    [top, bot]
+
+addLevel(float price, bool res, int prio, string name) =>
+    if not na(price) and ((res and price > close) or (not res and price < close))
+        bool dup = false
+        if array.size(levels) > 0
+            for i = 0 to array.size(levels) - 1
+                Level l = array.get(levels, i)
+                if l.res == res and math.abs(l.price - price) < tick / 2
+                    dup := true
+        if not dup
+            line ln = na
+            if showLevels
+                ln := line.new(bar_index, price, bar_index + 1, price,
+                     color = res ? color.new(color.red, 50) : color.new(color.teal, 50),
+                     style = line.style_dotted, extend = extend.right)
+            array.push(levels, Level.new(price, res, prio, name, bar_index, ln))
+            if array.size(levels) > 120
+                Level old = array.shift(levels)
+                if not na(old.ln)
+                    line.delete(old.ln)
+
+// Highest-priority untouched level ahead of price - the Continuation target.
+bestTargetLevel(bool longDir, float px, float minDist) =>
+    float best  = na
+    string nm   = ""
+    int bestPrio = 99
+    float bestD  = 1e12
+    if array.size(levels) > 0
+        for i = 0 to array.size(levels) - 1
+            Level l = array.get(levels, i)
+            if l.res == longDir
+                float d = longDir ? l.price - px : px - l.price
+                if d >= minDist and (l.prio < bestPrio or (l.prio == bestPrio and d < bestD))
+                    bestPrio := l.prio
+                    bestD    := d
+                    best     := l.price
+                    nm       := l.name
+    [best, nm]
+
+// Session high/low - `var` inside a function is per call site, so one helper
+// serves Asia, London and New York independently.
+sessionHL(bool inSess, string name) =>
+    var float hi = na
+    var float lo = na
+    bool ended = false
+    float outHi = na
+    float outLo = na
+    if inSess
+        bool fresh = not inSess[1] or na(hi)
+        hi := fresh ? high : math.max(hi, high)
+        lo := fresh ? low  : math.min(lo, low)
+    if not inSess and inSess[1]
+        ended := true
+        outHi := hi
+        outLo := lo
+        hi := na
+        lo := na
+    [ended, outHi, outLo]
+
+// -------------------------------------------------------- higher timeframes
+fvgData() =>
+    [high[2] < low, high[2], low, low[2] > high, high, low[2], time]
+
+[eBull, eBullBot, eBullTop, eBear, eBearBot, eBearTop, eTime] =
+     request.security(syminfo.tickerid, tfExt, fvgData(), lookahead = barmerge.lookahead_off)
+[mBull, mBullBot, mBullTop, mBear, mBearBot, mBearTop, mTime] =
+     request.security(syminfo.tickerid, tfMid, fvgData(), lookahead = barmerge.lookahead_off)
+
+atrMid = request.security(syminfo.tickerid, tfMid, ta.atr(14), lookahead = barmerge.lookahead_off)
+
+pivData() =>
+    [ta.pivothigh(1, 1), ta.pivotlow(1, 1), time]
+
+[ph60, pl60, t60]    = request.security(syminfo.tickerid, "60",  pivData(), lookahead = barmerge.lookahead_off)
+[ph240, pl240, t240] = request.security(syminfo.tickerid, "240", pivData(), lookahead = barmerge.lookahead_off)
+
+[pdH, pdL, pdT] = request.security(syminfo.tickerid, "D", [high[1], low[1], time],
+     lookahead = barmerge.lookahead_off)
+
+inAsia = useSess and not na(time(timeframe.period, sessAsia, sessTz))
+inLdn  = useSess and not na(time(timeframe.period, sessLdn,  sessTz))
+inNy   = useSess and not na(time(timeframe.period, sessNy,   sessTz))
+inAnySession = inAsia or inLdn or inNy
+
+// Series functions must run on EVERY bar, so they live here and not inside
+// the confirmed-bar block below.
+ph      = ta.pivothigh(pivLen, pivLen)
+pl      = ta.pivotlow(pivLen, pivLen)
+pivBar  = bar_index - pivLen
+lowOff  = ta.lowestbars(low, legBars)
+highOff = ta.highestbars(high, legBars)
+legLow  = ta.lowest(low, legBars)
+legHigh = ta.highest(high, legBars)
+
+[asiaEnd, asiaH, asiaL] = sessionHL(inAsia, "Asia")
+[ldnEnd,  ldnH,  ldnL]  = sessionHL(inLdn,  "London")
+[nyEnd,   nyH,   nyL]   = sessionHL(inNy,   "NY AM")
+
+// -------------------------------------------------------------- state (vars)
+var int   mState = 0        // 0 idle | 1 waiting sweep | 2 waiting IFVG
+var int   mDir   = 0        // -1 short, +1 long
+var float mLevel = na
+var string mLevelName = ""
+var int   mArm   = 0
+var float mSwing = na
+var float mSweepExt = na
+var int   mSweepBar = 0
+
+var int   cState = 0        // 0 idle | 1 waiting retrace | 2 waiting sweep | 3 waiting IFVG
+var int   cDir   = 0
+var float cTarget = na
+var string cTargetName = ""
+var int   cArm   = 0
+var int   cLegStart = 0
+var float cGapTop = na
+var float cGapBot = na
+var float cSwing = na
+var float cSweepExt = na
+var int   cSweepBar = 0
+
+bool sigLong  = false
+bool sigShort = false
+float sigEntry = na
+float sigStop  = na
+float sigTgt   = na
+string sigModel = ""
+string sigWhy   = ""
+
+// --------------------------------------------------------------- draw signal
+drawSignal(bool isLong, float entry, float stop, float target, string model) =>
+    float rr = math.abs(entry - stop) > 0 ? math.abs(target - entry) / math.abs(entry - stop) : 0
+    string txt = model + (isLong ? "  LONG" : "  SHORT") +
+         "\nE  " + str.tostring(entry, format.mintick) +
+         "\nSL " + str.tostring(stop, format.mintick) +
+         "\nTP " + str.tostring(target, format.mintick) +
+         "\nRR " + str.tostring(rr, "#.##")
+    label.new(bar_index, isLong ? low : high, txt,
+         style = isLong ? label.style_label_up : label.style_label_down,
+         color = isLong ? color.new(color.teal, 15) : color.new(color.red, 15),
+         textcolor = color.white, size = size.small)
+    line.new(bar_index, entry,  bar_index + 25, entry,  color = color.gray)
+    line.new(bar_index, stop,   bar_index + 25, stop,   color = color.red,  style = line.style_dashed)
+    line.new(bar_index, target, bar_index + 25, target, color = color.teal, style = line.style_dashed)
+
+// ============================================================ main, on close
+if barstate.isconfirmed
+
+    // ---- 1. keep every gap up to date, and note this bar's inversions ------
+    [chInvBull, chInvBear, chInvTop, chInvBot, chInvBar] = updateZones(zChart)
+    [mdInvBull, mdInvBear, mdInvTop, mdInvBot, mdInvBar] = updateZones(zMid)
+    [xInvBull, xInvBear, xInvTop, xInvBot, xInvBar] = updateZones(zExt)
+
+    // ---- 2. new gaps -------------------------------------------------------
+    if high[2] < low and (low - high[2]) > minGap
+        addZone(zChart, low, high[2], true, color.teal, false)
+    if low[2] > high and (low[2] - high) > minGap
+        addZone(zChart, low[2], high, false, color.red, false)
+
+    if mTime != mTime[1]
+        if mBull and (mBullTop - mBullBot) > minGap
+            addZone(zMid, mBullTop, mBullBot, true, color.teal, true)
+        if mBear and (mBearTop - mBearBot) > minGap
+            addZone(zMid, mBearTop, mBearBot, false, color.red, true)
+
+    if eTime != eTime[1]
+        if eBull and (eBullTop - eBullBot) > minGap
+            addZone(zExt, eBullTop, eBullBot, true, color.blue, true)
+            addLevel(eBullTop, false, 1, tfExt + "m bullish FVG")
+        if eBear and (eBearTop - eBearBot) > minGap
+            addZone(zExt, eBearTop, eBearBot, false, color.blue, true)
+            addLevel(eBearBot, true, 1, tfExt + "m bearish FVG")
+
+    // ---- 3. the rest of the external liquidity -----------------------------
+    if use1h and t60 != t60[1]
+        addLevel(ph60, true,  2, "1H swing high")
+        addLevel(pl60, false, 2, "1H swing low")
+    if use4h and t240 != t240[1]
+        addLevel(ph240, true,  3, "4H swing high")
+        addLevel(pl240, false, 3, "4H swing low")
+    if asiaEnd
+        addLevel(asiaH, true, 4, "Asia high")
+        addLevel(asiaL, false, 4, "Asia low")
+    if ldnEnd
+        addLevel(ldnH, true, 4, "London high")
+        addLevel(ldnL, false, 4, "London low")
+    if nyEnd
+        addLevel(nyH, true, 4, "NY AM high")
+        addLevel(nyL, false, 4, "NY AM low")
+    if usePrevDay and pdT != pdT[1]
+        addLevel(pdH, true,  5, "Prev day high")
+        addLevel(pdL, false, 5, "Prev day low")
+
+    // ---- 4. which level did this candle tag? (step 1 of the Mech Model) ----
+    float hitPrice = na
+    bool  hitRes   = false
+    int   hitPrio  = 99
+    string hitName = ""
+    if array.size(levels) > 0
+        for i = array.size(levels) - 1 to 0
+            Level l = array.get(levels, i)
+            bool hit = l.res ? high >= l.price : low <= l.price
+            if hit and bar_index > l.bar
+                if l.prio < hitPrio
+                    hitPrio  := l.prio
+                    hitPrice := l.price
+                    hitRes   := l.res
+                    hitName  := l.name
+                if not na(l.ln)
+                    line.set_x2(l.ln, bar_index)
+                    line.set_extend(l.ln, extend.none)
+                array.remove(levels, i)
+
+    // ================================================== MECH MODEL
+    if useMech
+        // step 1 - arm on the external hit
+        if not na(hitPrice) and mState == 0
+            mState := 1
+            mDir   := hitRes ? -1 : 1
+            mLevel := hitPrice
+            mLevelName := hitName
+            mArm   := bar_index
+            mSwing := na
+            mSweepExt := na
+
+        // give up if price simply accepts through the level
+        if mState > 0 and not na(mLevel) and not na(atrMid)
+            bool gone = mDir == -1 ? close > mLevel + 1.5 * atrMid : close < mLevel - 1.5 * atrMid
+            if gone
+                mState := 0
+
+        if mState == 1 and bar_index - mArm > waitSweep
+            mState := 0
+        if mState == 2 and bar_index - mArm > waitSweep + waitIfvg
+            mState := 0
+
+        // step 2 - an internal swing forms after the hit, then gets swept
+        if mState == 1
+            if mDir == -1 and not na(ph) and pivBar >= mArm
+                mSwing := ph
+            if mDir == 1 and not na(pl) and pivBar >= mArm
+                mSwing := pl
+            if not na(mSwing)
+                bool swept = mDir == -1 ? high > mSwing : low < mSwing
+                if swept
+                    mState := 2
+                    mSweepBar := bar_index
+                    mSweepExt := mDir == -1 ? high : low
+        else if mState == 2
+            mSweepExt := mDir == -1 ? math.max(mSweepExt, high) : math.min(mSweepExt, low)
+
+        // step 3 - the entry gap inverts (higher timeframe gap wins)
+        if mState == 2 and bar_index > mSweepBar
+            bool wantBull = mDir == -1            // a short needs a bullish gap to invert
+            int  since    = mArm - gapLookback
+            bool midHit   = wantBull ? mdInvBull : mdInvBear
+            bool chartHit = wantBull ? chInvBull : chInvBear
+            float gTop = na
+            float gBot = na
+            bool fired = false
+            if midHit and mdInvBar >= since
+                gTop := mdInvTop
+                gBot := mdInvBot
+                fired := true
+            else if chartHit and chInvBar >= since
+                // hold back the chart-timeframe trigger while a higher
+                // timeframe gap is still valid
+                if not (preferMidGap and hasLiveGap(zMid, wantBull, since))
+                    gTop := chInvTop
+                    gBot := chInvBot
+                    fired := true
+
+            if fired
+                float entry = close
+                float stop  = mDir == -1 ? math.max(mSweepExt, gTop) + stopBuf
+                     : math.min(mSweepExt, gBot) - stopBuf
+                float risk  = math.abs(entry - stop)
+                if risk >= minStop and risk <= maxStop and (not onlyInSess or inAnySession)
+                    float want = risk * minRR
+                    float tgt = nearestGapEdge(zMid, entry, mDir == 1, want)
+                    if na(tgt)
+                        tgt := nearestGapEdge(zExt, entry, mDir == 1, want)
+                    string src = na(tgt) ? "fallback " + str.tostring(fbRR) + "R" : "unfilled FVG"
+                    if na(tgt)
+                        tgt := mDir == 1 ? entry + risk * fbRR : entry - risk * fbRR
+                    float rr = math.abs(tgt - entry) / risk
+                    if rr >= minRR
+                        sigLong  := mDir == 1
+                        sigShort := mDir == -1
+                        sigEntry := entry
+                        sigStop  := stop
+                        sigTgt   := tgt
+                        sigModel := "Mech"
+                        sigWhy   := mLevelName + " -> sweep -> IFVG, target: " + src
+                        mState := 0
+
+    // ========================================== CONTINUATION MODEL
+    if useCont
+        // step 1 - a rip toward an untouched external level
+        if cState == 0 and not na(atrMid) and atrMid > 0
+            bool up   = highOff > lowOff and (-highOff) <= freshBars
+            bool down = lowOff > highOff and (-lowOff) <= freshBars
+            float legSize = legHigh - legLow
+
+            if (up or down) and legSize >= minLegAtr * atrMid
+                int fromOff = up ? -lowOff : -highOff
+                int toOff   = up ? -highOff : -lowOff
+                float run = up ? high[fromOff] : low[fromOff]
+                float worst = 0.0
+                for j = fromOff to toOff
+                    if up
+                        run := math.max(run, high[j])
+                        worst := math.max(worst, run - low[j])
+                    else
+                        run := math.min(run, low[j])
+                        worst := math.max(worst, high[j] - run)
+                if worst / legSize <= maxRetr
+                    bool longDir = up
+                    [lvl, lvlName] = bestTargetLevel(longDir, close, atrMid * 0.5)
+                    if not na(lvl)
+                        [gTop, gBot] = retraceGapTop(zMid, longDir, bar_index - fromOff)
+                        if not na(gTop)
+                            cState := 1
+                            cDir := longDir ? 1 : -1
+                            cTarget := lvl
+                            cTargetName := lvlName
+                            cArm := bar_index
+                            cLegStart := bar_index - fromOff
+                            cGapTop := gTop
+                            cGapBot := gBot
+                            cSwing := na
+                            cSweepExt := na
+
+        // invalidation: the target got taken, or the retrace gap broke
+        if cState > 0
+            bool tgtGone = cDir == 1 ? high >= cTarget : low <= cTarget
+            bool gapGone = cDir == 1 ? close < cGapBot : close > cGapTop
+            if tgtGone or (gapGone and cState == 3)
+                cState := 0
+            else if gapGone and cState == 2
+                cState := 1            // fall back to the next gap in the leg
+                cSwing := na
+        if cState == 1 and bar_index - cArm > waitRetrace
+            cState := 0
+        if cState == 2 and bar_index - cArm > waitSweep
+            cState := 0
+        if cState == 3 and bar_index - cArm > waitSweep + waitIfvg
+            cState := 0
+
+        // step 2 - retrace into the gap made inside the rip
+        if cState == 1
+            // the rip may still be extending, so take the newest gap in it
+            [fTop, fBot] = retraceGapTop(zMid, cDir == 1, cLegStart)
+            if not na(fTop)
+                cGapTop := fTop
+                cGapBot := fBot
+            bool touched = low <= cGapTop and high >= cGapBot
+            if touched
+                cState := 2
+                cArm := bar_index
+                cSwing := na
+
+        // step 3 - internal swing forms, then gets swept
+        else if cState == 2
+            if cDir == 1 and not na(pl) and pivBar >= cArm
+                cSwing := pl
+            if cDir == -1 and not na(ph) and pivBar >= cArm
+                cSwing := ph
+            if not na(cSwing)
+                bool swept = cDir == 1 ? low < cSwing : high > cSwing
+                if swept
+                    cState := 3
+                    cSweepBar := bar_index
+                    cSweepExt := cDir == 1 ? low : high
+        else if cState == 3
+            cSweepExt := cDir == 1 ? math.min(cSweepExt, low) : math.max(cSweepExt, high)
+
+        // step 4 - IFVG entry, step 5 - target is the external level
+        if cState == 3 and bar_index > cSweepBar and not sigLong and not sigShort
+            bool wantBull = cDir == -1
+            int since = cLegStart
+            bool midHit   = wantBull ? mdInvBull : mdInvBear
+            bool chartHit = wantBull ? chInvBull : chInvBear
+            float gTop = na
+            float gBot = na
+            bool fired = false
+            if midHit and mdInvBar >= since
+                gTop := mdInvTop
+                gBot := mdInvBot
+                fired := true
+            else if chartHit and chInvBar >= since
+                if not (preferMidGap and hasLiveGap(zMid, wantBull, since))
+                    gTop := chInvTop
+                    gBot := chInvBot
+                    fired := true
+
+            if fired
+                float entry = close
+                float stop  = cDir == 1 ? math.min(cSweepExt, gBot) - stopBuf
+                     : math.max(cSweepExt, gTop) + stopBuf
+                float risk  = math.abs(entry - stop)
+                float rr    = risk > 0 ? math.abs(cTarget - entry) / risk : 0
+                if risk >= minStop and risk <= maxStop and rr >= minRR and (not onlyInSess or inAnySession)
+                    sigLong  := cDir == 1
+                    sigShort := cDir == -1
+                    sigEntry := entry
+                    sigStop  := stop
+                    sigTgt   := cTarget
+                    sigModel := "Continuation"
+                    sigWhy   := "rip -> retrace -> sweep -> IFVG, target: " + cTargetName
+                    cState := 0
+
+    // ---- 6. paint and alert -----------------------------------------------
+    if sigLong or sigShort
+        drawSignal(sigLong, sigEntry, sigStop, sigTgt, sigModel)
+        alert(syminfo.ticker + " " + (sigLong ? "LONG" : "SHORT") + " - " + sigModel +
+             " model | entry " + str.tostring(sigEntry, format.mintick) +
+             " | stop " + str.tostring(sigStop, format.mintick) +
+             " | target " + str.tostring(sigTgt, format.mintick) +
+             " | " + sigWhy, alert.freq_once_per_bar_close)
+
+plotshape(sigLong,  title = "Long signal",  style = shape.triangleup,   location = location.belowbar, color = color.teal, size = size.tiny)
+plotshape(sigShort, title = "Short signal", style = shape.triangledown, location = location.abovebar, color = color.red,  size = size.tiny)
+
+alertcondition(sigLong or sigShort, "Mech/Cont signal", "Mech/Continuation setup triggered on {{ticker}} {{interval}}")
+alertcondition(sigLong,  "Mech/Cont LONG",  "LONG setup on {{ticker}} {{interval}}")
+alertcondition(sigShort, "Mech/Cont SHORT", "SHORT setup on {{ticker}} {{interval}}")
+
+// ------------------------------------------------------------- state table
+stateText(int s, bool cont) =>
+    cont ? (s == 0 ? "idle" : s == 1 ? "waiting retrace" : s == 2 ? "waiting sweep" : "waiting IFVG")
+         : (s == 0 ? "idle" : s == 1 ? "waiting sweep" : "waiting IFVG")
+
+var table tbl = table.new(position.top_right, 2, 4, border_width = 1)
+if showState and barstate.islast
+    table.cell(tbl, 0, 0, "Mech",         text_color = color.gray, text_size = size.tiny)
+    table.cell(tbl, 1, 0, (mDir == -1 ? "short " : mDir == 1 ? "long " : "") + stateText(mState, false),
+         text_color = color.white, text_size = size.tiny)
+    table.cell(tbl, 0, 1, "Continuation", text_color = color.gray, text_size = size.tiny)
+    table.cell(tbl, 1, 1, (cDir == -1 ? "short " : cDir == 1 ? "long " : "") + stateText(cState, true),
+         text_color = color.white, text_size = size.tiny)
+    table.cell(tbl, 0, 2, "Ext. levels",  text_color = color.gray, text_size = size.tiny)
+    table.cell(tbl, 1, 2, str.tostring(array.size(levels)), text_color = color.white, text_size = size.tiny)
+    table.cell(tbl, 0, 3, "Session",      text_color = color.gray, text_size = size.tiny)
+    table.cell(tbl, 1, 3, inNy ? "NY AM" : inLdn ? "London" : inAsia ? "Asia" : "-",
+         text_color = color.white, text_size = size.tiny)

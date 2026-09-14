@@ -5,6 +5,7 @@
     python -m mechmodel backtest  --csv data/es_1m.csv --instrument ES --json report.json
     python -m mechmodel levels    --csv data/es_1m.csv
     python -m mechmodel live      --csv data/es_1m_live.csv --notify console --notify discord:<url>
+    python -m mechmodel export-pine --csv data/es_1m.csv --out signals.pine
     python -m mechmodel gen-sample --out data/sample_es_1m.csv --days 20
     python -m mechmodel config    --instrument NQ --out config/nq.json
 """
@@ -20,12 +21,13 @@ from typing import Sequence
 
 from .backtest import run_backtest
 from .config import INSTRUMENTS, EngineConfig, load_config, save_config
-from .core.candles import UTC
+from .core.candles import UTC, format_timeframe
 from .data.csv_source import load_csv, write_csv_candles
 from .data.synthetic import synthetic_series
 from .engine import Engine
 from .live import LiveRunner, PollingCsvFeed, ReplayFeed
 from .notify import build_notifier
+from .pine import render_signal_overlay
 
 
 # -- helpers ---------------------------------------------------------------
@@ -221,6 +223,22 @@ def cmd_demo(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_export_pine(args: argparse.Namespace) -> int:
+    config = _build_config(args)
+    candles = _load_candles(args)
+    signals = Engine(config).run(candles)
+    source = render_signal_overlay(
+        signals,
+        title=args.title,
+        instrument=config.instrument,
+        note=f"chart timeframe: {format_timeframe(config.base_tf)}",
+    )
+    Path(args.out).write_text(source, encoding="utf-8")
+    print(f"wrote {args.out} with {len(signals)} signal(s)")
+    print("paste it into the TradingView Pine Editor on the same symbol and timeframe")
+    return 0
+
+
 def cmd_gen_sample(args: argparse.Namespace) -> int:
     start = _parse_dt(args.start) or datetime(2024, 1, 2, tzinfo=timezone.utc)
     candles = synthetic_series(
@@ -298,6 +316,16 @@ def build_parser() -> argparse.ArgumentParser:
     demo.add_argument("--seed", type=int, default=7)
     demo.add_argument("--max-hold", type=int, default=240)
     demo.set_defaults(func=cmd_demo)
+
+    pine = sub.add_parser(
+        "export-pine", help="render the detected signals as a TradingView overlay"
+    )
+    _add_common(pine)
+    pine.add_argument("--days", type=float, default=10)
+    pine.add_argument("--seed", type=int, default=7)
+    pine.add_argument("--out", default="signals.pine")
+    pine.add_argument("--title", default="MechModel signals (exported)")
+    pine.set_defaults(func=cmd_export_pine)
 
     gen = sub.add_parser("gen-sample", help="write a synthetic 1m CSV")
     gen.add_argument("--out", default="data/sample_es_1m.csv")

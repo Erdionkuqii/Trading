@@ -164,6 +164,19 @@ class Engine:
     def _suppressed(self, signal: Signal) -> bool:
         """Answer to "how many setups may fire at once" - see README."""
         cfg = self.config
+        # two candidates armed from different external levels can resolve on the
+        # same IFVG; that is one trade, not two alerts
+        for previous in reversed(self.signals):
+            if previous.ts != signal.ts:
+                break
+            if (
+                previous.model == signal.model
+                and previous.direction == signal.direction
+                and previous.entry == signal.entry
+                and previous.stop == signal.stop
+            ):
+                self.suppressed.append((signal, "duplicate of a signal on the same bar"))
+                return True
         if cfg.signal_cooldown_minutes > 0:
             window = timedelta(minutes=cfg.signal_cooldown_minutes)
             for previous in reversed(self.signals):
