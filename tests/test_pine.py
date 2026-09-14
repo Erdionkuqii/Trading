@@ -144,12 +144,36 @@ class PineSourceTests(unittest.TestCase):
                                     f"line {number} would be parsed as a new statement")
 
     def test_every_array_loop_is_guarded_against_an_empty_array(self):
-        """`for i = array.size(a) - 1 to 0` runs with i = -1 when the array is empty."""
+        """An empty array makes both loop shapes read index -1 and crash.
+
+        Pine picks the step direction itself, so `for i = 0 to size - 1` on an
+        empty array runs i = 0 then i = -1 - an out-of-bounds read at runtime,
+        not a compile error.
+        """
+        patterns = (
+            r"for .*= 0 to array\.size\(\w+\) - 1",
+            r"for .*= array\.size\(\w+\) - 1 to 0",
+        )
+        found = 0
         for number, line in enumerate(self.lines, 1):
-            if re.search(r"for .* = array\.size\(\w+\) - 1 to 0", line):
-                window = "\n".join(self.lines[max(0, number - 4):number])
-                self.assertIn("array.size", window)
-                self.assertIn("> 0", window, f"unguarded descending loop at line {number}")
+            if not any(re.search(p, line) for p in patterns):
+                continue
+            found += 1
+            window = "\n".join(self.lines[max(0, number - 4):number])
+            self.assertIn("> 0", window, f"unguarded array loop at line {number}")
+        self.assertGreater(found, 3, "the loop check matched nothing - pattern rotted")
+
+    def test_is_plain_ascii(self):
+        """Smart quotes and dashes pasted into the Pine editor break parsing."""
+        for number, line in enumerate(self.lines, 1):
+            for char in line:
+                self.assertLess(ord(char), 128,
+                                f"non-ascii {char!r} on line {number}")
+
+    def test_brackets_balance(self):
+        body = re.sub(r'"(\\.|[^"\\])*"', '""', self.text)
+        self.assertEqual(body.count("("), body.count(")"))
+        self.assertEqual(body.count("["), body.count("]"))
 
     def test_state_changes_happen_on_closed_bars(self):
         self.assertIn("if barstate.isconfirmed", self.text)
