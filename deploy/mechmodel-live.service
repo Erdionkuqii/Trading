@@ -1,0 +1,42 @@
+# Run the analyser as a service.
+#
+#   sudo cp deploy/mechmodel-live.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now mechmodel-live
+#   journalctl -u mechmodel-live -f
+#
+# Adjust User, WorkingDirectory and the python path to match your machine.
+
+[Unit]
+Description=Mech/Continuation model signal analyser (signals only, never trades)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=trading
+WorkingDirectory=/opt/mechmodel
+EnvironmentFile=/opt/mechmodel/deploy/.env
+ExecStart=/opt/mechmodel/.venv/bin/python -m mechmodel live \
+    --source tradovate \
+    --symbol ${TRADOVATE_SYMBOL} \
+    --instrument ${INSTRUMENT} \
+    --config config/es.json \
+    --notify console \
+    --notify file:/var/log/mechmodel/signals.log \
+    --notify discord:${DISCORD_WEBHOOK} \
+    --heartbeat 60
+Restart=always
+RestartSec=15
+StandardOutput=journal
+StandardError=journal
+
+# this process only reads market data and posts alerts
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/log/mechmodel /opt/mechmodel/data
+
+[Install]
+WantedBy=multi-user.target

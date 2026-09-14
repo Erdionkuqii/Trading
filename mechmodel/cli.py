@@ -3,8 +3,11 @@
     python -m mechmodel demo
     python -m mechmodel scan      --csv data/es_1m.csv --instrument ES
     python -m mechmodel backtest  --csv data/es_1m.csv --instrument ES --json report.json
+    python -m mechmodel sweep     --csv data/es_1m.csv --grid min_gap_ticks=1,2,4
     python -m mechmodel levels    --csv data/es_1m.csv
     python -m mechmodel live      --csv data/es_1m_live.csv --notify console --notify discord:<url>
+    python -m mechmodel live      --source tradovate --symbol ESH5 --notify discord:<url>
+    python -m mechmodel feed      --source tradovate --symbol ESH5 --out data/es_1m_live.csv
     python -m mechmodel export-pine --csv data/es_1m.csv --out signals.pine
     python -m mechmodel gen-sample --out data/sample_es_1m.csv --days 20
     python -m mechmodel config    --instrument NQ --out config/nq.json
@@ -22,12 +25,13 @@ from typing import Sequence
 from .backtest import run_backtest
 from .config import INSTRUMENTS, EngineConfig, load_config, save_config
 from .core.candles import UTC, format_timeframe
-from .data.csv_source import load_csv, write_csv_candles
+from .data.csv_source import append_csv_candle, load_csv, write_csv_candles
 from .data.synthetic import synthetic_series
 from .engine import Engine
 from .live import LiveRunner, PollingCsvFeed, ReplayFeed
 from .notify import build_notifier
 from .pine import render_signal_overlay
+from .sweep import METRICS, parse_grid, run_sweep
 
 
 # -- helpers ---------------------------------------------------------------
@@ -159,6 +163,25 @@ def _write_trades_csv(report, path: str) -> None:
         writer.writerows(rows)
 
 
+def cmd_sweep(args: argparse.Namespace) -> int:
+    config = _build_config(args)
+    candles = _load_candles(args)
+    report = run_sweep(
+        candles,
+        config,
+        parse_grid(args.grid or []),
+        max_hold_minutes=args.max_hold,
+        slippage_ticks=args.slippage,
+        split=args.split,
+        metric=args.metric,
+    )
+    print(report.summary(top=args.top))
+    if args.json:
+        Path(args.json).write_text(json.dumps(report.to_dict(), indent=2, default=str), "utf-8")
+        print(f"\nwrote {args.json}")
+    return 0
+
+
 def cmd_levels(args: argparse.Namespace) -> int:
     config = _build_config(args)
     candles = _load_candles(args)
@@ -180,6 +203,45 @@ def cmd_levels(args: argparse.Namespace) -> int:
     return 0
 
 
+def _build_feed(args: argparse.Namespace):
+    """Pick a candle feed from --source."""
+    source = getattr(args, "source", "csv")
+    if source == "tradovate":
+        from .data.tradovate import TradovateFeed
+
+        symbol = getattr(args, "symbol", None)
+        if not symbol:
+            raise SystemExit("--symbol is required for the Tradovate feed (e.g. ESH5)")
+        return TradovateFeed(symbol=symbol, tf_minutes=int(args.tf), history=args.history)
+    if source == "replay" or getattr(args, "replay", False):
+        return ReplayFeed(_load_candles(args), speed=getattr(args, "speed", 0.0))
+    if not getattr(args, "csv", None):
+        raise SystemExit("--csv is required for the csv feed (or use --source replay/tradovate)")
+    return PollingCsvFeed(args.csv, tf_minutes=int(args.tf), tz=args.tz, poll_seconds=args.poll)
+
+
+def cmd_feed(args: argparse.Namespace) -> int:
+    """Pipe a live feed into a CSV the other commands can read."""
+    feed = _build_feed(args)
+    written = 0
+    print(f"feed: {getattr(feed, 'name', 'feed')} -> "
+          f"{'stdout' if args.dry_run else args.out} (ctrl-c to stop)")
+    try:
+        for candle in feed.stream():
+            if args.dry_run:
+                print(f"{candle.ts.isoformat()}  O {candle.open:g}  H {candle.high:g}  "
+                      f"L {candle.low:g}  C {candle.close:g}  V {candle.volume:g}", flush=True)
+            else:
+                append_csv_candle(args.out, candle)
+            written += 1
+            if args.max_candles is not None and written >= args.max_candles:
+                break
+    except KeyboardInterrupt:
+        print("\nstopped")
+    print(f"{written} candle(s)")
+    return 0
+
+
 def cmd_live(args: argparse.Namespace) -> int:
     config = _build_config(args)
     notifier = build_notifier(args.notify or ["console"])
@@ -187,14 +249,8 @@ def cmd_live(args: argparse.Namespace) -> int:
     if args.warmup_csv:
         warm = load_csv(args.warmup_csv, tf_minutes=args.tf, tz=args.tz)
         print(f"warmup: {runner.warmup(warm)} candles from {args.warmup_csv}")
-    if args.replay:
-        feed = ReplayFeed(_load_candles(args), speed=args.speed)
-        print(f"replaying {args.csv or 'synthetic data'} (speed {args.speed or 'max'})")
-    else:
-        if not args.csv:
-            raise SystemExit("--csv is required for live mode (or use --replay)")
-        feed = PollingCsvFeed(args.csv, tf_minutes=args.tf, tz=args.tz, poll_seconds=args.poll)
-        print(f"watching {args.csv} every {args.poll:g}s - ctrl-c to stop")
+    feed = _build_feed(args)
+    print(f"feed: {getattr(feed, 'name', 'feed')} - ctrl-c to stop")
     try:
         runner.run(feed, max_candles=args.max_candles)
     except KeyboardInterrupt:
@@ -290,6 +346,21 @@ def build_parser() -> argparse.ArgumentParser:
     back.add_argument("--trades-csv", help="write one row per trade")
     back.set_defaults(func=cmd_backtest)
 
+    sweep = sub.add_parser("sweep", help="calibrate thresholds across a parameter grid")
+    _add_common(sweep)
+    sweep.add_argument("--days", type=float, default=30)
+    sweep.add_argument("--seed", type=int, default=7)
+    sweep.add_argument("--grid", action="append", metavar="KEY=V1,V2",
+                       help="parameter values to try, repeatable")
+    sweep.add_argument("--split", type=float, default=0.7,
+                       help="fraction used in sample; the rest is held out (0 disables)")
+    sweep.add_argument("--metric", default="expectancy_r", choices=METRICS)
+    sweep.add_argument("--max-hold", type=int, default=240)
+    sweep.add_argument("--slippage", type=float, default=0.0)
+    sweep.add_argument("--top", type=int, default=20)
+    sweep.add_argument("--json", help="write the full sweep as JSON")
+    sweep.set_defaults(func=cmd_sweep)
+
     levels = sub.add_parser("levels", help="show external liquidity and live setups")
     _add_common(levels)
     levels.add_argument("--days", type=float, default=5)
@@ -304,11 +375,29 @@ def build_parser() -> argparse.ArgumentParser:
                       help="console | desktop | file:PATH | discord:URL | telegram:TOKEN:CHAT")
     live.add_argument("--warmup-csv", help="history to prime the trackers with, silently")
     live.add_argument("--poll", type=float, default=5.0, help="seconds between polls")
+    live.add_argument("--source", default="csv", choices=("csv", "replay", "tradovate"),
+                      help="where candles come from")
+    live.add_argument("--symbol", help="Tradovate contract symbol, e.g. ESH5")
+    live.add_argument("--history", type=int, default=60, help="bars of history to request")
     live.add_argument("--replay", action="store_true", help="replay --csv instead of polling")
     live.add_argument("--speed", type=float, default=0.0, help="replay speed (60 = 1 bar/s)")
     live.add_argument("--heartbeat", type=int, default=0, help="status line every N minutes")
     live.add_argument("--max-candles", type=int, help="stop after N candles")
     live.set_defaults(func=cmd_live)
+
+    feed = sub.add_parser("feed", help="write a live feed into a CSV")
+    _add_common(feed)
+    feed.add_argument("--source", default="tradovate", choices=("csv", "replay", "tradovate"))
+    feed.add_argument("--symbol", help="Tradovate contract symbol, e.g. ESH5")
+    feed.add_argument("--history", type=int, default=60)
+    feed.add_argument("--out", default="data/live_1m.csv")
+    feed.add_argument("--poll", type=float, default=5.0)
+    feed.add_argument("--speed", type=float, default=0.0)
+    feed.add_argument("--days", type=float, default=2)
+    feed.add_argument("--seed", type=int, default=7)
+    feed.add_argument("--dry-run", action="store_true", help="print bars instead of writing them")
+    feed.add_argument("--max-candles", type=int)
+    feed.set_defaults(func=cmd_feed)
 
     demo = sub.add_parser("demo", help="generate synthetic data and run everything")
     _add_common(demo)
@@ -350,7 +439,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return args.func(args)
     except KeyboardInterrupt:  # pragma: no cover
         return 130
-    except (FileNotFoundError, ValueError, KeyError) as exc:
+    except (FileNotFoundError, ValueError, KeyError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 

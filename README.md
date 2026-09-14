@@ -29,9 +29,11 @@ python -m mechmodel live     --csv data/es_1m_live.csv --notify discord:<webhook
 7. [Datakilder](#datakilder)
 8. [Varslingskanaler](#varslingskanaler)
 9. [TradingView](#tradingview)
-10. [Svar på de åpne spørsmålene](#svar-på-de-åpne-spørsmålene)
-11. [Tester](#tester)
-12. [Begrensninger](#begrensninger)
+10. [Tradovate og live-drift](#tradovate-og-live-drift)
+11. [Kalibrering](#kalibrering)
+12. [Svar på de åpne spørsmålene](#svar-på-de-åpne-spørsmålene)
+13. [Tester](#tester)
+14. [Begrensninger](#begrensninger)
 
 ---
 
@@ -117,13 +119,19 @@ mechmodel/
 ├── backtest.py        simulering, R-statistikk og rapport
 ├── live.py            replay- og CSV-polling-feed + LiveRunner
 ├── notify/            console, fil, desktop, Discord, Telegram
-├── data/              CSV-lesing/skriving, syntetisk generator
+├── data/              CSV, syntetisk generator, Tradovate-feed
 ├── config.py          EngineConfig (alle terskler samlet ett sted)
 ├── pine.py            eksport av signaler til TradingView-overlay
+├── sweep.py           parametersweep med in-sample/holdout
 └── cli.py             kommandolinje
 
 tradingview/
 └── mech_model.pine    begge modellene portert til Pine Script v5
+
+deploy/
+├── mechmodel-live.service   systemd-unit
+├── env.example              miljøvariabler (legitimasjon, webhooks)
+└── README.md                runbook for live-drift
 ```
 
 **Ingen look-ahead.** Motoren mates med lukkede 1-minutts candles. En høyere
@@ -164,6 +172,8 @@ Tidsstempler kan være ISO-8601, `YYYY-MM-DD HH:MM:SS` eller epoch
 | `demo` | Genererer syntetiske data og kjører hele pipelinen |
 | `scan` | Lister alle signaler i et datasett (`--json` for maskinlesbart) |
 | `backtest` | Scorer hvert signal mot stop/target, skriver rapport |
+| `sweep` | Kalibrerer terskler over et parametergrid, med holdout |
+| `feed` | Skriver en live-feed (Tradovate) til CSV |
 | `levels` | Viser urørt ekstern likviditet og aktive oppsett akkurat nå |
 | `live` | Følger en voksende CSV og varsler ved nye signaler |
 | `export-pine` | Eksporterer funnede signaler som TradingView-overlay |
@@ -280,6 +290,7 @@ Aktuelle kilder for ES/NQ 1-minutts data:
 | Interactive Brokers (TWS API) | ~6 mnd på 1m | ja | krever kontodata-abonnement |
 | Rithmic / CQG | begrenset | ja | typisk via prop-firma |
 | Polygon.io futures | ja | ja | enkelt REST/WebSocket-API |
+| Tradovate | begrenset | ja | adapter følger med, se nedenfor |
 | TradingView-eksport | ja | nei | greit for backtest |
 
 Adaptermønsteret: la et eget skript skrive lukkede 1m-barer til en CSV, og la
@@ -386,6 +397,93 @@ meglerplattform, er språket et annet:
 
 ---
 
+## Tradovate og live-drift
+
+**Tradovate har ingen indikator-API.** Du kan ikke kjøre modellene inne i
+plattformen slik du kan i TradingView. Det som finnes er en market
+data-feed, så arbeidsdelingen blir:
+
+```
+Tradovate  ->  1-min barer  ->  denne motoren  ->  Discord / Telegram
+```
+
+```bash
+pip install websocket-client                  # eneste ekstra avhengighet
+cp deploy/env.example deploy/.env             # fyll inn, chmod 600
+set -a && source deploy/.env && set +a
+
+# 1) sjekk at feeden gir riktige barer FØR du stoler på varsler
+python -m mechmodel feed --source tradovate --symbol ESH5 --dry-run --max-candles 5
+
+# 2) kjør modellene direkte på feeden
+python -m mechmodel live --source tradovate --symbol ESH5 \
+    --warmup-csv data/es_1m_history.csv --notify discord:$DISCORD_WEBHOOK
+```
+
+`deploy/` inneholder en systemd-unit og en runbook for å kjøre dette som en
+tjeneste.
+
+**Merk:**
+
+* Tradovate bruker frontmåned-symboler (`ESH5`, `ESM5`, `ESU5`, `ESZ5`), ikke
+  den kontinuerlige `ES1!` som TradingView viser. Symbolet må rulles hvert
+  kvartal.
+* Legitimasjon leses fra miljøvariabler, aldri fra kommandolinjen.
+  `TRADOVATE_LIVE=0` treffer demo-endepunktet — start der.
+* **Ikke verifisert mot en ekte konto herfra.** Endepunkter og feltnavn følger
+  Tradovates dokumentasjon, og frame-parsing, bar-sammensetting og
+  reconnect-logikk er dekket av tester, men selve socketen har aldri snakket
+  med Tradovate fra dette repoet. Derfor står `--dry-run` som steg 1 over.
+* Motoren trenger historikk før den ser eksterne nivåer. Bruk `--history 400`
+  eller `--warmup-csv`.
+
+### Andre meglere
+
+Samme mønster gjelder for enhver megler uten indikator-API: skriv en klasse med
+en `stream()`-metode som gir `Candle`-objekter, eller la et eget skript
+appende lukkede barer til en CSV og kjør `live --csv`. Se
+`mechmodel/data/tradovate.py` som mal.
+
+---
+
+## Kalibrering
+
+Standardtersklene er ikke kalibrert mot ekte ES/NQ-data. `sweep` kjører
+backtesten over et parametergrid og scorer hver innstilling **to ganger** — på
+den første delen av dataene og på en holdt-tilbake hale:
+
+```bash
+python -m mechmodel sweep --csv data/es_1m.csv \
+    --grid min_gap_ticks=1,2,4 \
+    --grid min_stop_ticks=4,8,12 \
+    --split 0.7 --metric expectancy_r
+```
+
+```
+                                           --- in sample ---            --- held out ---
+setting                                n    /wk    win     exp    totR   |    n    win     exp    totR
+min_gap_ticks=1 min_stop_ticks=4     271   78.2   37%   +0.10   +27.1   |  111   38%   +0.02    +2.3
+min_gap_ticks=4 min_stop_ticks=4      99   28.6   37%   +0.08    +8.3   |   29   44%   -0.02    -0.6
+```
+
+Avstanden mellom de to blokkene er det viktigste tallet. En innstilling som
+bare virker i venstre blokk er tilpasset den biten historikk, ikke kalibrert.
+
+Rekkefølge som fungerer i praksis:
+
+1. **Signalfrekvens først.** Juster `min_gap_ticks` til antallet signaler per
+   uke ligner det du faktisk ser på charten. Er du på 50+/uke fanger den støy.
+2. **Deretter risiko.** `min_stop_ticks` og `max_stop_ticks` luker bort oppsett
+   der stopen er urealistisk stram eller vid.
+3. **Så timeouts.** `max_wait_sweep_minutes` og `max_wait_ifvg_minutes` avgjør
+   hvor lenge et oppsett får henge.
+4. **Til slutt RR-gulvet.** `min_rr` kutter oppsett uten nok rom til target.
+
+Sweep ett eller to parametere om gangen. Griddet er begrenset til 400
+kombinasjoner nettopp fordi store grid finner tilfeldigheter.
+
+---
+
 ## Svar på de åpne spørsmålene
 
 **1. Datakilde.** Ikke låst inn. CSV-kontrakten over + `stream()`-protokollen
@@ -412,7 +510,7 @@ hvert som det forlenges i stedet for å arme et nytt oppsett per candle).
 ## Tester
 
 ```bash
-python -m unittest discover -s tests -t .     # 142 tester, ingen avhengigheter
+python -m unittest discover -s tests -t .     # 185 tester, ingen avhengigheter
 # eller: pytest
 ```
 
@@ -430,6 +528,10 @@ Dekker blant annet:
 * at et 1m-trigger holdes igjen mens et gyldig 5m-gap finnes
 * backtest-regnestykket, inkludert pessimistisk antakelse når én candle
   inneholder både stop og target
+* Tradovate-adapteren: frame-dekoding, bar-parsing, at en bar først slippes
+  gjennom når neste bar kommer, og at reconnect-replay ikke gir duplikater
+* sweep-verktøyet, inkludert at holdout-blokken bare scorer handler etter
+  splitten
 * strukturkontroll av Pine-fila: at `ta.*` aldri står inne i en `if`-blokk, at
   ingen variabel skygger et Pine-navnerom, at nedtellende array-løkker er
   beskyttet mot tomme arrays, og at ingenting bruker `lookahead_on`

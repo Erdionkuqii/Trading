@@ -24,6 +24,8 @@ from .data import CsvCandleSource, load_csv, synthetic_series, write_csv_candles
 from .engine import Engine
 from .live import LiveRunner, PollingCsvFeed, ReplayFeed
 from .models import ContinuationDetector, MechDetector, SetupState, Signal
+from .pine import render_signal_overlay
+from .sweep import SweepReport, parse_grid, run_sweep
 
 __version__ = "1.0.0"
 
@@ -51,6 +53,7 @@ __all__ = [
     "SessionTracker",
     "SetupState",
     "Signal",
+    "SweepReport",
     "SwingPoint",
     "SwingTracker",
     "Trade",
@@ -62,9 +65,12 @@ __all__ = [
     "is_fvg_unfilled",
     "load_config",
     "load_csv",
+    "parse_grid",
     "parse_timeframe",
+    "render_signal_overlay",
     "resample",
     "run_backtest",
+    "run_sweep",
     "save_config",
     "simulate_trade",
     "synthetic_series",

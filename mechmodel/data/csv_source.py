@@ -144,6 +144,27 @@ def write_csv_candles(path: str | Path, candles: Iterable[Candle]) -> int:
     return count
 
 
+def append_csv_candle(path: str | Path, candle: Candle) -> None:
+    """Append one closed candle, writing the header if the file is new."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fresh = not target.exists() or target.stat().st_size == 0
+    with target.open("a", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle)
+        if fresh:
+            writer.writerow(["timestamp", "open", "high", "low", "close", "volume"])
+        writer.writerow(
+            [
+                candle.ts.isoformat(),
+                f"{candle.open:g}",
+                f"{candle.high:g}",
+                f"{candle.low:g}",
+                f"{candle.close:g}",
+                f"{candle.volume:g}",
+            ]
+        )
+
+
 @dataclass
 class CsvCandleSource:
     """:class:`~mechmodel.data.base.CandleSource` backed by a CSV file."""
