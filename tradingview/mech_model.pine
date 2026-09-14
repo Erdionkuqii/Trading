@@ -35,6 +35,11 @@ tfMid = input.timeframe("5",  "Internal FVG timeframe (entry / target / retrace)
 use1h = input.bool(true, "1H swing high/low", group = gT)
 use4h = input.bool(true, "4H swing high/low", group = gT)
 
+gA = "Alerts"
+// A TradingView webhook posts the alert message as the raw request body.
+// Discord only accepts JSON, so the message has to be wrapped for it.
+webhookJson = input.bool(false, "Wrap alerts as JSON (Discord webhook)", group = gA)
+
 gS = "Sessions"
 useSess    = input.bool(true, "Session high/low", group = gS)
 sessTz     = input.string("America/New_York", "Timezone", group = gS)
@@ -599,11 +604,13 @@ if barstate.isconfirmed
     // ---- 6. paint and alert -----------------------------------------------
     if sigLong or sigShort
         drawSignal(sigLong, sigEntry, sigStop, sigTgt, sigModel)
-        alert(syminfo.ticker + " " + (sigLong ? "LONG" : "SHORT") + " - " + sigModel +
+        string body = syminfo.ticker + " " + (sigLong ? "LONG" : "SHORT") + " - " + sigModel +
              " model | entry " + str.tostring(sigEntry, format.mintick) +
              " | stop " + str.tostring(sigStop, format.mintick) +
              " | target " + str.tostring(sigTgt, format.mintick) +
-             " | " + sigWhy, alert.freq_once_per_bar_close)
+             " | " + sigWhy
+        alert(webhookJson ? "{\"content\": \"" + body + "\"}" : body,
+             alert.freq_once_per_bar_close)
 
 plotshape(sigLong,  title = "Long signal",  style = shape.triangleup,   location = location.belowbar, color = color.teal, size = size.tiny)
 plotshape(sigShort, title = "Short signal", style = shape.triangledown, location = location.abovebar, color = color.red,  size = size.tiny)

@@ -335,7 +335,17 @@ datakilde.
 2. Legg den på et **1- eller 3-minutters** ES/NQ-chart. Chart-tidsrammen *er*
    entry-tidsrammen; 5m, 15m, 1H, 4H og døgn hentes inn automatisk.
 3. Høyreklikk → **Add alert on Mech/Cont** for varsler på mobil, e-post eller
-   webhook. Webhook-URL-en kan peke rett på en Discord-webhook.
+   webhook.
+
+**Varsler rett til Discord uten server:** skru på *Wrap alerts as JSON (Discord
+webhook)* i innstillingene, lag alarmen med **Condition: Mech/Cont → Any alert()
+function call**, huk av **Webhook URL** og lim inn Discord-webhooken. TradingView
+sender alarmteksten som rå request body, og Discord godtar bare JSON — derfor
+pakker toggelen meldingen inn i `{"content": "..."}`. Uten den får du 400 fra
+Discord og ingen varsler.
+
+For Telegram trengs et mellomledd (TradingView kan ikke sette Telegrams
+query-parametere), så der er vei B enklere.
 
 Alarmene bruker `alert.freq_once_per_bar_close`, alle tilstandsendringer skjer
 på `barstate.isconfirmed`, og alle høyere tidsrammer hentes med
