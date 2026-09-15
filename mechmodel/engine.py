@@ -20,6 +20,7 @@ from .core.keylevels import KeyLevel, KeyLevelDetector
 from .core.fvg import FVGEvent, FVGTracker
 from .core.liquidity import LevelHit, LiquidityBook
 from .core.sessions import DailyTracker, SessionTracker
+from .core.smt import SmtSignal, SmtTracker
 from .core.stats import RollingATR
 from .core.swings import SwingPoint, SwingTracker
 from .models import DETECTORS, BaseDetector, Candidate, MarketContext, Signal
@@ -70,6 +71,8 @@ class Engine:
             tf: KeyLevelDetector(tf_minutes=tf, min_wick=cfg.tick_size)
             for tf in cfg.key_level_tfs
         }
+        self.smt = SmtTracker()
+        self.smt_signal: SmtSignal | None = None
         self.bias_engine = BiasEngine(timeframes=tuple(cfg.bias_tfs))
         self.bias: BiasReading | None = None
         self.key_levels: list[KeyLevel] = []
@@ -86,8 +89,13 @@ class Engine:
         self._history_cap = max(300, cfg.impulse_lookback * 4)
 
     # -- ingestion ---------------------------------------------------------
-    def push(self, candle: Candle) -> list[Signal]:
-        """Process one closed base candle and return any signals it triggered."""
+    def push(self, candle: Candle, comparison: Candle | None = None) -> list[Signal]:
+        """Process one closed base candle and return any signals it triggered.
+
+        ``comparison`` is the matching candle of the correlated instrument
+        (NQ when trading ES, and the other way round). Pass it to get SMT
+        divergence; leave it out and SMT simply never reports.
+        """
         cfg = self.config
         if candle.tf_minutes != cfg.base_tf:
             raise ValueError(
@@ -96,6 +104,10 @@ class Engine:
         if self.last_ts is not None and candle.ts <= self.last_ts:
             raise ValueError(f"candles must be increasing: {candle.ts.isoformat()}")
         self.last_ts = candle.ts
+
+        found_smt = self.smt.push(candle, comparison)
+        if found_smt is not None:
+            self.smt_signal = found_smt
 
         closed: dict[int, Candle] = {cfg.base_tf: candle}
         for tf, resampler in self.resamplers.items():
@@ -183,6 +195,7 @@ class Engine:
             active_sessions=tuple(self.session_tracker.active_names(candle.ts)),
             bias=self.bias,
             key_levels_tapped=tapped,
+            smt=self.smt_signal,
         )
 
         out: list[Signal] = []
@@ -238,11 +251,23 @@ class Engine:
                     return True
         return False
 
-    def run(self, candles: Iterable[Candle]) -> list[Signal]:
-        """Process a whole series and return every signal produced."""
+    def run(
+        self,
+        candles: Iterable[Candle],
+        comparison: Iterable[Candle] | None = None,
+    ) -> list[Signal]:
+        """Process a whole series and return every signal produced.
+
+        ``comparison`` is the correlated instrument's series, aligned bar for
+        bar with ``candles``.
+        """
         out: list[Signal] = []
-        for candle in candles:
-            out.extend(self.push(candle))
+        if comparison is None:
+            for candle in candles:
+                out.extend(self.push(candle))
+            return out
+        for candle, other in zip(candles, comparison):
+            out.extend(self.push(candle, other))
         return out
 
     # -- introspection -----------------------------------------------------

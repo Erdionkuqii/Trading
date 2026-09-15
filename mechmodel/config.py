@@ -105,6 +105,12 @@ class EngineConfig:
     fallback_rr: float = 1.0
     #: only trade in the direction of the higher timeframe bias
     require_bias: bool = True
+    #: the correlated instrument SMT is read against (ES <-> NQ)
+    smt_symbol: str = ""
+    #: refuse a setup unless SMT agrees with it at the key level
+    require_smt: bool = False
+    #: how many bars an SMT reading stays fresh
+    smt_valid_bars: int = 30
     #: one to two trades a day
     max_signals_per_day: int = 2
     min_stop_ticks: float = 4.0

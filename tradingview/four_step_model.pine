@@ -27,7 +27,7 @@
 //  bars and every higher timeframe uses lookahead_off.
 // =============================================================================
 indicator("Four Step Model", "4Step", overlay = true,
-     max_boxes_count = 200, max_lines_count = 300, max_labels_count = 300)
+     max_boxes_count = 500, max_lines_count = 300, max_labels_count = 300)
 
 // ------------------------------------------------------------------- inputs
 g1 = "1 - Bias"
@@ -71,6 +71,22 @@ maxRR = input.float(3.0, "Maximum R:R (low hanging fruit)", group = g4)
 minStopTicks = input.float(4, "Minimum stop (ticks)", group = g4)
 maxStopTicks = input.float(200, "Maximum stop (ticks)", group = g4)
 lineLen = input.int(25, "Signal line length (bars)", group = g4)
+
+gS = "SMT"
+useSmt = input.bool(true, "SMT divergence", group = gS)
+smtSym = input.symbol("CME_MINI:NQ1!", "Compare against", group = gS,
+     tooltip = "The correlated instrument. Trading ES, compare against NQ; " +
+     "trading NQ, compare against ES.")
+requireSmt = input.bool(false, "Require SMT at the key level", group = gS)
+smtValidBars = input.int(30, "SMT stays fresh for N bars", group = gS)
+
+gK = "Killzones"
+showKz = input.bool(true, "Killzone ranges", group = gK)
+kzAsia = input.session("2000-0000", "Asia", group = gK)
+kzLdnO = input.session("0200-0500", "London open", group = gK)
+kzNy   = input.session("0700-1000", "New York", group = gK)
+kzLdnC = input.session("1000-1200", "London close", group = gK)
+showMidnight = input.bool(true, "Midnight open", group = gK)
 
 g5 = "Alerts"
 webhookJson = input.bool(false, "Wrap alerts as JSON (Discord webhook)", group = g5)
@@ -280,6 +296,31 @@ keyLevelsBody(array<Zone> arr, float o, float h, float l, float c, int tf,
                 z.interMade := true
                 addKey(z.reach, z.reach, z.bull, z.bull ? "intermediate low" : "intermediate high", tf)
 
+// A killzone box that grows with its session. `var` inside a function is per
+// call site, so one copy of this serves each killzone independently.
+killzone(bool inSess, string name, color col) =>
+    var box bx = na
+    var label lb = na
+    var float hi = na
+    var float lo = na
+    if inSess and showKz
+        if not inSess[1] or na(bx)
+            hi := high
+            lo := low
+            bx := box.new(bar_index, hi, bar_index, lo, border_color = color.new(col, 65),
+                 bgcolor = color.new(col, 93))
+            lb := label.new(bar_index, lo, name, style = label.style_none,
+                 textcolor = color.new(col, 35), size = size.tiny)
+        else
+            hi := math.max(hi, high)
+            lo := math.min(lo, low)
+            box.set_top(bx, hi)
+            box.set_bottom(bx, lo)
+            box.set_right(bx, bar_index)
+            label.set_x(lb, bar_index)
+            label.set_y(lb, lo)
+    [hi, lo]
+
 // -------------------------------------------------------- higher timeframes
 tfData() =>
     [open, high, low, close, high[2], low[2], time]
@@ -299,7 +340,15 @@ legPivots() =>
 [legPH, legPL, legT] = request.security(syminfo.tickerid, legTf, legPivots(), lookahead = barmerge.lookahead_off)
 [tgtPH, tgtPL, tgtT] = request.security(syminfo.tickerid, tfKeyB, legPivots(), lookahead = barmerge.lookahead_off)
 
+[cmpH, cmpL] = request.security(smtSym, timeframe.period, [high, low],
+     lookahead = barmerge.lookahead_off)
+
 inTrade = not na(time(timeframe.period, tradeSess, tradeTz))
+inKzAsia = not na(time(timeframe.period, kzAsia, tradeTz))
+inKzLdnO = not na(time(timeframe.period, kzLdnO, tradeTz))
+inKzNy   = not na(time(timeframe.period, kzNy, tradeTz))
+inKzLdnC = not na(time(timeframe.period, kzLdnC, tradeTz))
+newNyDay = ta.change(dayofmonth(time, tradeTz)) != 0
 
 ph = ta.pivothigh(pivLen, pivLen)
 pl = ta.pivotlow(pivLen, pivLen)
@@ -323,6 +372,15 @@ var int   sEntryTf = 0
 var int   tradesToday = 0
 var int   lastDay = na
 
+var float smtLowPx = na
+var float smtLowCmp = na
+var float smtHighPx = na
+var float smtHighCmp = na
+var int   smtDir = 0
+var int   smtBar = na
+var float midnightOpen = na
+var line  midnightLine = na
+
 bool sigLong = false
 bool sigShort = false
 float sigEntry = na
@@ -338,6 +396,42 @@ if barstate.isconfirmed
     if na(lastDay) or today != lastDay
         lastDay := today
         tradesToday := 0
+
+    // ---- killzone ranges ---------------------------------------------------
+    [kzAsiaH, kzAsiaL] = killzone(inKzAsia, "Asia KZ", color.new(#9b59b6, 0))
+    [kzLdnOH, kzLdnOL] = killzone(inKzLdnO, "London open KZ", color.new(#5d9cec, 0))
+    [kzNyH, kzNyL]     = killzone(inKzNy, "New York KZ", color.new(#f5a623, 0))
+    [kzLdnCH, kzLdnCL] = killzone(inKzLdnC, "London close KZ", color.new(#5d9cec, 0))
+
+    if showMidnight and newNyDay
+        midnightOpen := open
+        if not na(midnightLine)
+            line.delete(midnightLine)
+        midnightLine := line.new(bar_index, midnightOpen, bar_index + 1, midnightOpen,
+             color = color.new(#9b59b6, 25), style = line.style_dotted, extend = extend.right)
+
+    // ---- SMT: one instrument takes the liquidity, the other does not -------
+    if useSmt
+        if not na(pl)
+            smtLowPx := pl
+            smtLowCmp := cmpL[pivLen]
+        if not na(ph)
+            smtHighPx := ph
+            smtHighCmp := cmpH[pivLen]
+        if not na(smtLowPx) and low < smtLowPx
+            if cmpL > smtLowCmp
+                smtDir := 1
+                smtBar := bar_index
+                label.new(bar_index, low, "SMT", style = label.style_label_up,
+                     color = color.new(colUp, 30), textcolor = color.white, size = size.tiny)
+            smtLowPx := na
+        if not na(smtHighPx) and high > smtHighPx
+            if cmpH < smtHighCmp
+                smtDir := -1
+                smtBar := bar_index
+                label.new(bar_index, high, "SMT", style = label.style_label_down,
+                     color = color.new(colDn, 30), textcolor = color.white, size = size.tiny)
+            smtHighPx := na
 
     // ---- 1. bias -----------------------------------------------------------
     if dT != dT[1]
@@ -514,8 +608,11 @@ if barstate.isconfirmed
                     tappedName := str.tostring(k.tf) + "m " + k.kind
 
     // ---- 3. arm on a tap that agrees with the bias -------------------------
+    bool smtFresh = not na(smtBar) and bar_index - smtBar <= smtValidBars
     bool wantLong = tappedLong and (biasFree or bias == 1)
+         and (not requireSmt or (smtFresh and smtDir == 1))
     bool wantShort = tappedShort and (biasFree or bias == -1)
+         and (not requireSmt or (smtFresh and smtDir == -1))
     if (wantLong or wantShort) and sState == 0 and tradesToday < maxPerDay
         sDir := wantLong ? 1 : -1
         sKey := tappedName
@@ -527,6 +624,7 @@ if barstate.isconfirmed
         sLegStart := anchor
         sLegBar := bar_index
         sLegExt := sDir == 1 ? low : high
+        sKey := smtFresh and smtDir == sDir ? sKey + " + SMT" : sKey
         if alertOnTap
             alert(syminfo.ticker + " tapped " + tappedName + " - " +
                  (sDir == 1 ? "long" : "short") + " setup building",
@@ -656,6 +754,8 @@ if barstate.islast
          : (sDir == 1 ? "long" : "short") + " hunting " + str.tostring(sEntryTf) + "m IFVG"
     table.cell(tbl, 0, 0,
          biasTxt + "  |  " + (inTrade ? "IN WINDOW" : "outside") + "  |  " + stateTxt +
+         (not na(smtBar) and bar_index - smtBar <= smtValidBars
+              ? "  |  SMT " + (smtDir == 1 ? "bull" : "bear") : "") +
          "  |  " + str.tostring(tradesToday) + "/" + str.tostring(maxPerDay) + " today",
          text_color = color.new(shown == 1 ? colUp : shown == -1 ? colDn : colMut, 0),
          text_size = size.tiny, bgcolor = color.new(color.black, 80))

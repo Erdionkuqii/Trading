@@ -62,6 +62,15 @@ DEFAULT_SESSIONS: tuple[SessionDef, ...] = (
     SessionDef.parse("ny_am", "09:30", "11:00", NY),
 )
 
+#: The killzones drawn on the chart. Their ranges matter as much as their
+#: highs and lows - "NY retraced into the London killzone range".
+KILLZONES: tuple[SessionDef, ...] = (
+    SessionDef.parse("asia_kz", "20:00", "00:00", NY),
+    SessionDef.parse("london_open_kz", "02:00", "05:00", NY),
+    SessionDef.parse("new_york_kz", "07:00", "10:00", NY),
+    SessionDef.parse("london_close_kz", "10:00", "12:00", NY),
+)
+
 
 @dataclass
 class SessionRange:

@@ -55,6 +55,33 @@ Timeframes: **1m, 2m, 3m, 4m, 5m** (30s only for experienced discretion).
 * Take the **highest timeframe gap that exists inside the leg** and wait for a
   body close through it on that timeframe. That close is the confirmation.
 
+## Confluence — SMT divergence
+
+At a key level, one instrument takes the liquidity and the other does not:
+
+* **bullish SMT** — the chart symbol sweeps a swing low while the correlated
+  one holds above its matching low
+* **bearish SMT** — the chart symbol sweeps a swing high while the correlated
+  one fails to make a higher high
+
+ES against NQ. It is confluence, not a trigger: shown and logged whenever it is
+present, and it can be made mandatory (`require_smt` / *Require SMT at the key
+level*).
+
+## Killzones
+
+Drawn as ranges, because the range itself gets referenced — "NY retraced into
+the London killzone range". New York time:
+
+| Killzone | Window |
+|---|---|
+| Asia | 20:00–00:00 |
+| London open | 02:00–05:00 |
+| New York | 07:00–10:00 |
+| London close | 10:00–12:00 |
+
+Midnight open is drawn as a dotted line, reset each New York day.
+
 ## Step 4 — execution and risk
 
 * **Entry**: market on the body close of the IFVG. If risk is bad, a limit at
@@ -69,9 +96,9 @@ Timeframes: **1m, 2m, 3m, 4m, 5m** (30s only for experienced discretion).
 
 ## Context levels seen in the chart example
 
-Midnight open, previous daily high/low, daily candle wick grades
-(0.25 / 0.5 / 0.75 of the wick), killzones (London open, New York, London
-close), old daily highs/lows as objectives.
+Previous daily high/low, daily candle wick grades (0.25 / 0.5 / 0.75 of the
+wick), old daily highs/lows as objectives. Order blocks are deliberately left
+out. The wick grades are not built yet.
 
 ## What this replaces
 

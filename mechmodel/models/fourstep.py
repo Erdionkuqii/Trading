@@ -71,6 +71,9 @@ class FourStepDetector(BaseDetector):
             leg = self._leg_for(ctx, direction)
             if leg is None:
                 continue
+            smt = self._fresh_smt(ctx, direction)
+            if cfg.require_smt and smt is None:
+                continue
             candidate = Candidate(
                 model=self.name,
                 direction=direction,
@@ -92,7 +95,23 @@ class FourStepDetector(BaseDetector):
                 f"step 2: tapped {level.label} [{level.bottom:g}, {level.top:g}] "
                 f"({level.source})",
             )
+            if smt is not None:
+                candidate.meta["smt"] = smt
+                candidate.note(ctx.ts, f"confluence: {smt.label}")
             self.candidates.append(candidate)
+
+    def _fresh_smt(self, ctx: MarketContext, direction: str):
+        """An SMT reading only counts if it is recent and points our way."""
+        smt = ctx.smt
+        if smt is None:
+            return None
+        wanted = "bullish" if direction == "long" else "bearish"
+        if smt.direction != wanted:
+            return None
+        age = ctx.ts - smt.ts
+        if age.total_seconds() > self.config.smt_valid_bars * self.config.base_tf * 60:
+            return None
+        return smt
 
     def _leg_for(self, ctx: MarketContext, direction: str) -> Leg | None:
         """The manipulation leg: the swing the move into the level came from."""

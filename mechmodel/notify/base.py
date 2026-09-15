@@ -30,6 +30,8 @@ def format_signal(signal: Signal, style: str = "text") -> str:
         rows.append(("sweep", f"{swing['timeframe']} swing {swing['kind']} @ {swing['price']:g}"))
     elif sweep:
         rows.append(("sweep", f"{sweep.get('source', 'level tag')}"))
+    if ctx.get("smt"):
+        rows.append(("SMT", str(ctx["smt"].get("direction")) + " divergence"))
     if ctx.get("target_source"):
         rows.append(("target from", str(ctx["target_source"])))
     if ctx.get("sessions"):

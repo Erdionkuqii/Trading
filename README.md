@@ -109,6 +109,7 @@ mechmodel/
 │   ├── fvg.py         FVG-deteksjon, fyllingsgrad, mitigering, inversjon (IFVG)
 │   ├── sessions.py    session-vinduer med DST, CME-døgn (18:00 New York)
 │   ├── bias.py        steg 1: respekterte vs disrespekterte gap + DOL
+│   ├── smt.py         SMT-divergens mot korrelert instrument (ES/NQ)
 │   ├── keylevels.py   steg 2: FVG, intermediate, CISD, rejection block
 │   ├── structure.py   impuls/rip-deteksjon for Continuation steg 1
 │   ├── liquidity.py   nivåbok med prioritet, treff-deteksjon og konsumering
@@ -345,10 +346,16 @@ Dette er den som følger strategien slik den er beskrevet i
 2. **Key levels** — ufylt FVG, intermediate high/low inne i et allerede
    tappet gap (gyldig først når det er *sveipet*), CISD og rejection block,
    på 5m og 15m. De tegnes til de blir tappet.
-3. **Entry** — manipulasjonsbenet er bevegelsen inn i nivået. Kun gap dannet
+3. **SMT** — ES mot NQ: den ene sveiper lowen, den andre ikke. Vises og
+   logges når den er der, og kan gjøres obligatorisk med *Require SMT at the
+   key level*.
+4. **Killzones** — Asia, London open, New York og London close tegnes som
+   *ranges*, ikke bare linjer, siden du refererer til selve rekkevidden.
+   Midnight open som stiplet linje.
+5. **Entry** — manipulasjonsbenet er bevegelsen inn i nivået. Kun gap dannet
    *inne i* det benet teller, og den høyeste tidsrammen av dem vinner
    (1m/2m/3m/4m/5m). Entry på body close gjennom det gapet.
-4. **Execution** — stop på benets ekstrem, target nærmeste åpenbare swing
+6. **Execution** — stop på benets ekstrem, target nærmeste åpenbare swing
    begrenset til 3R, 09:30–11:00 New York, maks to trades per dag.
 
 Statuslinjen viser bias, om du er i vinduet, hvilket steg oppsettet er på og
@@ -581,7 +588,7 @@ hvert som det forlenges i stedet for å arme et nytt oppsett per candle).
 ## Tester
 
 ```bash
-python -m unittest discover -s tests -t .     # 215 tester, ingen avhengigheter
+python -m unittest discover -s tests -t .     # 228 tester, ingen avhengigheter
 # eller: pytest
 ```
 

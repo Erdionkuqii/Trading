@@ -20,6 +20,7 @@ from typing import Literal, Sequence
 
 from ..config import EngineConfig
 from ..core.bias import BiasReading
+from ..core.smt import SmtSignal
 from ..core.candles import Candle, format_timeframe
 from ..core.fvg import FVGEvent, FVGState, FVGTracker
 from ..core.liquidity import LevelHit, LiquidityBook, LiquidityLevel
@@ -81,6 +82,8 @@ class MarketContext:
     bias: "BiasReading | None" = None
     #: step 2 - key levels this candle tapped, best first
     key_levels_tapped: list = field(default_factory=list)
+    #: the most recent SMT divergence, if a comparison feed is running
+    smt: "SmtSignal | None" = None
 
     def atr_of(self, tf_minutes: int, fallback: float = 0.0) -> float:
         return self.atr.get(tf_minutes) or fallback
@@ -470,6 +473,7 @@ class BaseDetector:
                 "leg": candidate.leg.to_dict() if candidate.leg else None,
                 "retrace_fvg": candidate.retrace_fvg.fvg.to_dict() if candidate.retrace_fvg else None,
                 "sweep": candidate.sweep.to_dict() if candidate.sweep else None,
+                "smt": candidate.meta["smt"].to_dict() if candidate.meta.get("smt") else None,
                 "ifvg": gap.to_dict(),
                 "target_source": target_source,
                 "sessions": list(ctx.active_sessions),
