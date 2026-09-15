@@ -36,9 +36,15 @@ class EngineConfig:
 
     # -- timeframes (minutes) --------------------------------------------
     base_tf: int = 1
-    #: IFVG search order for the entry trigger, highest priority first (spec:
-    #: "prioriter hoyeste tidsramme med gyldig gap")
-    entry_tfs: tuple[int, ...] = (5, 3, 1)
+    #: IFVG search order for the entry trigger, highest first. The rule is
+    #: "the highest timeframe gap that exists inside the manipulation leg".
+    entry_tfs: tuple[int, ...] = (5, 4, 3, 2, 1)
+    #: timeframes bias is read from - daily carries the narrative
+    bias_tfs: tuple[int, ...] = (1440, 240, 60)
+    #: timeframes key levels are found on
+    key_level_tfs: tuple[int, ...] = (5, 15, 30, 60, 240)
+    #: where the low-hanging-fruit target is read from, nearest first
+    target_tfs: tuple[int, ...] = (15, 5)
     #: timeframe the internal swing/sweep is read on (spec: 1-3 min)
     sweep_tf: int = 1
     #: internal liquidity used as Mech take profit
@@ -94,7 +100,13 @@ class EngineConfig:
 
     # -- risk / targets ---------------------------------------------------
     min_rr: float = 1.0
+    #: low-hanging fruit: never hold for more than this, take the obvious high
+    max_rr: float = 3.0
     fallback_rr: float = 1.0
+    #: only trade in the direction of the higher timeframe bias
+    require_bias: bool = True
+    #: one to two trades a day
+    max_signals_per_day: int = 2
     min_stop_ticks: float = 4.0
     max_stop_ticks: float = 200.0
 
@@ -141,6 +153,8 @@ class EngineConfig:
             self.base_tf,
             self.sweep_tf,
             self.impulse_tf,
+            *self.bias_tfs,
+            *self.key_level_tfs,
             *self.entry_tfs,
             *self.continuation_entry_tfs,
             *self.internal_fvg_tfs,
@@ -152,6 +166,8 @@ class EngineConfig:
 
     def fvg_timeframes(self) -> list[int]:
         tfs = {
+            *self.bias_tfs,
+            *self.key_level_tfs,
             *self.entry_tfs,
             *self.continuation_entry_tfs,
             *self.internal_fvg_tfs,
@@ -161,7 +177,16 @@ class EngineConfig:
         return sorted(tfs)
 
     def swing_timeframes(self) -> list[int]:
-        return sorted({self.sweep_tf, self.impulse_tf, *self.structure_tfs})
+        return sorted(
+            {
+                self.sweep_tf,
+                self.impulse_tf,
+                *self.structure_tfs,
+                *self.bias_tfs,
+                *self.entry_tfs,
+                *self.target_tfs,
+            }
+        )
 
     def round_price(self, price: float) -> float:
         return round(price / self.tick_size) * self.tick_size
@@ -188,6 +213,9 @@ class EngineConfig:
         kwargs: dict[str, Any] = {}
         tuple_tf_fields = {
             "entry_tfs",
+            "bias_tfs",
+            "key_level_tfs",
+            "target_tfs",
             "internal_fvg_tfs",
             "external_fvg_tfs",
             "structure_tfs",
@@ -225,7 +253,8 @@ class EngineConfig:
             }
             for s in self.sessions
         ]
-        for key in ("entry_tfs", "internal_fvg_tfs", "external_fvg_tfs", "structure_tfs",
+        for key in ("entry_tfs", "bias_tfs", "key_level_tfs", "target_tfs", "internal_fvg_tfs",
+                    "external_fvg_tfs", "structure_tfs",
                     "retrace_fvg_tfs", "continuation_entry_tfs", "trade_sessions", "models"):
             data[key] = list(data[key])
         return data

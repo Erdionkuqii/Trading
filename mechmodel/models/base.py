@@ -19,6 +19,7 @@ from enum import Enum
 from typing import Literal, Sequence
 
 from ..config import EngineConfig
+from ..core.bias import BiasReading
 from ..core.candles import Candle, format_timeframe
 from ..core.fvg import FVGEvent, FVGState, FVGTracker
 from ..core.liquidity import LevelHit, LiquidityBook, LiquidityLevel
@@ -76,6 +77,10 @@ class MarketContext:
     history: dict[int, list[Candle]] = field(default_factory=dict)
     atr: dict[int, float] = field(default_factory=dict)
     active_sessions: tuple[str, ...] = ()
+    #: step 1 - the higher timeframe read, None until there is enough history
+    bias: "BiasReading | None" = None
+    #: step 2 - key levels this candle tapped, best first
+    key_levels_tapped: list = field(default_factory=list)
 
     def atr_of(self, tf_minutes: int, fallback: float = 0.0) -> float:
         return self.atr.get(tf_minutes) or fallback

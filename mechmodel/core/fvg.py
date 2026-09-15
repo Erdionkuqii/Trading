@@ -92,6 +92,11 @@ class FVGState:
     inverted_ts: datetime | None = None
     first_touch_ts: datetime | None = None
     retested_after_inversion: bool = False
+    #: deepest price reached inside the zone - the intermediate low of a
+    #: bullish gap, the intermediate high of a bearish one. Once the gap has
+    #: been traded into, this is the level that matters, not the gap itself.
+    inside_extreme: float | None = None
+    inside_extreme_ts: datetime | None = None
 
     @property
     def unfilled(self) -> bool:
@@ -117,6 +122,16 @@ class FVGState:
                 if self.first_touch_ts is None:
                     self.first_touch_ts = candle.ts
                     events.append(FVGEvent("touch", self, candle))
+                reach = max(candle.low, fvg.bottom) if fvg.direction == "bullish" else min(
+                    candle.high, fvg.top
+                )
+                if self.inside_extreme is None or (
+                    reach < self.inside_extreme
+                    if fvg.direction == "bullish"
+                    else reach > self.inside_extreme
+                ):
+                    self.inside_extreme = reach
+                    self.inside_extreme_ts = candle.ts
                 if fvg.direction == "bullish":
                     penetration = fvg.top - max(candle.low, fvg.bottom)
                 else:

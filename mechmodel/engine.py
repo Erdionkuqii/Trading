@@ -11,9 +11,12 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import datetime, timedelta
 from typing import Callable, Iterable
+from zoneinfo import ZoneInfo
 
 from .config import EngineConfig
+from .core.bias import BiasEngine, BiasReading
 from .core.candles import Candle, Resampler, format_timeframe
+from .core.keylevels import KeyLevel, KeyLevelDetector
 from .core.fvg import FVGEvent, FVGTracker
 from .core.liquidity import LevelHit, LiquidityBook
 from .core.sessions import DailyTracker, SessionTracker
@@ -63,6 +66,13 @@ class Engine:
             tf: RollingATR(cfg.atr_period) for tf in cfg.all_timeframes()
         }
         self.history: dict[int, list[Candle]] = defaultdict(list)
+        self.key_detectors: dict[int, KeyLevelDetector] = {
+            tf: KeyLevelDetector(tf_minutes=tf, min_wick=cfg.tick_size)
+            for tf in cfg.key_level_tfs
+        }
+        self.bias_engine = BiasEngine(timeframes=tuple(cfg.bias_tfs))
+        self.bias: BiasReading | None = None
+        self.key_levels: list[KeyLevel] = []
         self.session_tracker = SessionTracker(definitions=cfg.sessions)
         self.daily_tracker = DailyTracker(tz=cfg.timezone, boundary=cfg.day_boundary)
         self.book = LiquidityBook()
@@ -71,6 +81,7 @@ class Engine:
         ]
         self.signals: list[Signal] = []
         self.suppressed: list[tuple[Signal, str]] = []
+        self.daily_tracker_tz = ZoneInfo(cfg.timezone)
         self.last_ts: datetime | None = None
         self._history_cap = max(300, cfg.impulse_lookback * 4)
 
@@ -122,6 +133,13 @@ class Engine:
                         if event.kind == "formed":
                             self.book.add_fvg(event.state, reference_price=reference)
 
+            detector = self.key_detectors.get(tf)
+            if detector is not None and tracker is not None:
+                for level in detector.push(tf_candle, tracker):
+                    self.key_levels.append(level)
+                if len(self.key_levels) > 300:
+                    del self.key_levels[: len(self.key_levels) - 300]
+
             swing_tracker = self.swing_trackers.get(tf)
             if swing_tracker is not None:
                 swings = swing_tracker.push(tf_candle)
@@ -133,6 +151,21 @@ class Engine:
 
         self.book.expire(candle.close_ts)
         hits: list[LevelHit] = self.book.check_hits(candle)
+
+        # step 1 - the higher timeframe read
+        self.bias = self.bias_engine.read(
+            candle.close_ts, candle.close, self.fvg_trackers, self.swing_trackers
+        )
+        # step 2 - which key levels did this candle tap?
+        tapped: list[KeyLevel] = []
+        for level in self.key_levels:
+            if level.is_tapped_by(candle):
+                level.tapped_ts = candle.ts
+                level.spent = True
+                tapped.append(level)
+        if tapped:
+            self.key_levels = [lv for lv in self.key_levels if not lv.spent]
+            tapped.sort(key=lambda lv: -lv.tf_minutes)
 
         ctx = MarketContext(
             instrument=cfg.instrument,
@@ -148,6 +181,8 @@ class Engine:
             history=self.history,
             atr={tf: tracker.get() for tf, tracker in self.atr.items()},
             active_sessions=tuple(self.session_tracker.active_names(candle.ts)),
+            bias=self.bias,
+            key_levels_tapped=tapped,
         )
 
         out: list[Signal] = []
@@ -164,6 +199,15 @@ class Engine:
     def _suppressed(self, signal: Signal) -> bool:
         """Answer to "how many setups may fire at once" - see README."""
         cfg = self.config
+        if cfg.max_signals_per_day > 0:
+            same_day = [
+                s for s in self.signals
+                if s.ts.astimezone(self.daily_tracker_tz).date()
+                == signal.ts.astimezone(self.daily_tracker_tz).date()
+            ]
+            if len(same_day) >= cfg.max_signals_per_day:
+                self.suppressed.append((signal, "daily trade limit reached"))
+                return True
         # two candidates armed from different external levels can resolve on the
         # same IFVG; that is one trade, not two alerts
         for previous in reversed(self.signals):
@@ -213,6 +257,8 @@ class Engine:
             "last_ts": self.last_ts.isoformat() if self.last_ts else None,
             "signals": len(self.signals),
             "external_levels": [lv.to_dict() for lv in self.book.untouched()[:12]],
+            "bias": self.bias.to_dict() if self.bias else None,
+            "key_levels": [lv.to_dict() for lv in self.key_levels[-10:]],
             "candidates": [c.to_dict() for c in self.active_candidates],
             "atr": {format_timeframe(tf): round(t.get(), 3) for tf, t in self.atr.items()},
         }

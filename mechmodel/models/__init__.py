@@ -10,9 +10,11 @@ from .base import (
     SweepInfo,
 )
 from .continuation import ContinuationDetector
+from .fourstep import FourStepDetector
 from .mech import MechDetector
 
 DETECTORS = {
+    FourStepDetector.name: FourStepDetector,
     MechDetector.name: MechDetector,
     ContinuationDetector.name: ContinuationDetector,
 }
@@ -22,6 +24,7 @@ __all__ = [
     "Candidate",
     "ContinuationDetector",
     "DETECTORS",
+    "FourStepDetector",
     "Direction",
     "MarketContext",
     "MechDetector",

@@ -14,8 +14,10 @@ Quick start::
 
 from .backtest import BacktestReport, Trade, run_backtest, simulate_trade
 from .config import EngineConfig, load_config, save_config
+from .core.bias import BiasEngine, BiasReading
 from .core.candles import Candle, Resampler, format_timeframe, parse_timeframe, resample
 from .core.fvg import FVG, FVGState, FVGTracker, detect_fvgs, is_fvg_unfilled
+from .core.keylevels import KeyLevel, KeyLevelDetector
 from .core.liquidity import LiquidityBook, LiquidityLevel
 from .core.sessions import DEFAULT_SESSIONS, DailyTracker, SessionDef, SessionTracker
 from .core.structure import ImpulseLeg, find_impulse
@@ -23,7 +25,13 @@ from .core.swings import SwingPoint, SwingTracker, detect_swing_points
 from .data import CsvCandleSource, load_csv, synthetic_series, write_csv_candles
 from .engine import Engine
 from .live import LiveRunner, PollingCsvFeed, ReplayFeed
-from .models import ContinuationDetector, MechDetector, SetupState, Signal
+from .models import (
+    ContinuationDetector,
+    FourStepDetector,
+    MechDetector,
+    SetupState,
+    Signal,
+)
 from .pine import render_signal_overlay
 from .sweep import SweepReport, parse_grid, run_sweep
 
@@ -31,6 +39,8 @@ __version__ = "1.0.0"
 
 __all__ = [
     "BacktestReport",
+    "BiasEngine",
+    "BiasReading",
     "Candle",
     "ContinuationDetector",
     "CsvCandleSource",
@@ -41,7 +51,10 @@ __all__ = [
     "FVG",
     "FVGState",
     "FVGTracker",
+    "FourStepDetector",
     "ImpulseLeg",
+    "KeyLevel",
+    "KeyLevelDetector",
     "LiquidityBook",
     "LiquidityLevel",
     "LiveRunner",
