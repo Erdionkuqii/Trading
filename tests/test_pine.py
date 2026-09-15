@@ -77,23 +77,28 @@ class PineExportTests(unittest.TestCase):
 
 
 class PineSourceTests(unittest.TestCase):
-    """Structural checks on the hand-written live indicator."""
+    """Structural checks on every hand-written Pine file.
 
-    def setUp(self):
-        self.path = Path(__file__).resolve().parent.parent / "tradingview" / "mech_model.pine"
-        self.text = self.path.read_text()
-        self.lines = self.text.splitlines()
+    They cannot replace the TradingView compiler, but each one corresponds to a
+    mistake that was actually made in this repository.
+    """
 
-    def test_has_version_and_indicator(self):
-        self.assertEqual(self.lines[0], "//@version=5")
-        self.assertIn('indicator("Mech & Continuation Model"', self.text)
+    @classmethod
+    def setUpClass(cls):
+        folder = Path(__file__).resolve().parent.parent / "tradingview"
+        cls.sources = {p.name: p.read_text() for p in sorted(folder.glob("*.pine"))}
+        assert cls.sources, "no pine files found"
 
-    def _enclosing_blocks(self, index):
-        """Block headers (if/for/while) that contain the line at ``index``."""
-        line = self.lines[index]
+    def each(self):
+        for name, text in self.sources.items():
+            yield name, text, text.splitlines()
+
+    @staticmethod
+    def _enclosing_blocks(lines, index):
+        line = lines[index]
         indent = len(line) - len(line.lstrip())
         blocks = []
-        for prev in reversed(self.lines[:index]):
+        for prev in reversed(lines[:index]):
             stripped = prev.strip()
             if not stripped or stripped.startswith("//"):
                 continue
@@ -105,152 +110,187 @@ class PineSourceTests(unittest.TestCase):
                     break
         return blocks
 
-    def test_series_functions_are_not_inside_conditionals(self):
-        """ta.* keeps internal state, so it must run on every bar.
+    @staticmethod
+    def _functions(lines):
+        """name -> (start index, body lines) for every `name(...) =>` block.
 
-        Inside a function body is fine - the function itself is called
-        unconditionally - but inside an if/for block it is not.
+        Signatures may wrap over several lines, so the header is joined until
+        one of them ends with `=>`.
         """
-        for index, line in enumerate(self.lines):
-            if line.strip().startswith("//"):
+        out = {}
+        index = 0
+        while index < len(lines):
+            line = lines[index]
+            match = re.match(r"(\w+)\s*\(", line)
+            if line.startswith(" ") or not match:
+                index += 1
                 continue
-            if not re.search(r"\bta\.(pivot|lowest|highest|atr|sma|ema|rma)", line):
+            header_end = index
+            while header_end < len(lines) and not lines[header_end].rstrip().endswith("=>"):
+                nxt = header_end + 1
+                if nxt >= len(lines) or (lines[nxt].strip() and not lines[nxt].startswith(" ")):
+                    header_end = -1
+                    break
+                header_end = nxt
+            if header_end < 0:
+                index += 1
                 continue
-            for block in self._enclosing_blocks(index):
-                self.assertFalse(
-                    block.startswith(("if ", "else", "for ", "while ")),
-                    f"ta.* on line {index + 1} sits inside `{block}`",
-                )
+            body = []
+            for follow in lines[header_end + 1:]:
+                if follow.strip() and not follow.startswith(" "):
+                    break
+                body.append(follow)
+            out[match.group(1)] = (index, body)
+            index = header_end + 1
+        return out
+
+    def test_has_version_and_indicator(self):
+        for name, text, lines in self.each():
+            self.assertEqual(lines[0], "//@version=5", name)
+            self.assertIn("indicator(", text, name)
+
+    def test_series_functions_are_not_inside_conditionals(self):
+        """ta.* keeps internal state, so it must run on every bar."""
+        for name, _text, lines in self.each():
+            for index, line in enumerate(lines):
+                if line.strip().startswith("//"):
+                    continue
+                if not re.search(r"\bta\.(pivot|lowest|highest|atr|sma|ema|rma)", line):
+                    continue
+                for block in self._enclosing_blocks(lines, index):
+                    self.assertFalse(
+                        block.startswith(("if ", "else", "for ", "while ")),
+                        f"{name}: ta.* on line {index + 1} sits inside `{block}`",
+                    )
 
     def test_does_not_shadow_pine_namespaces(self):
         reserved = {"size", "color", "line", "box", "label", "table", "math", "str",
                     "array", "shape", "location", "extend", "format", "position", "alert",
                     "session", "text", "display", "xloc", "yloc", "barmerge", "scale",
                     "currency", "strategy", "order", "plot", "input", "timeframe"}
-        for number, line in enumerate(self.lines, 1):
-            match = re.match(r"\s*(?:var\s+)?(?:float|int|bool|string)\s+(\w+)\s*=", line)
-            if match:
-                self.assertNotIn(match.group(1), reserved,
-                                 f"line {number} shadows a Pine namespace")
-
-    def _code_lines(self):
-        """(index, line) for lines that carry code."""
-        for index, line in enumerate(self.lines):
-            stripped = line.strip()
-            if stripped and not stripped.startswith("//"):
-                yield index, line
+        for name, _text, lines in self.each():
+            for index, line in enumerate(lines):
+                match = re.match(r"\s*(?:var\s+)?(?:float|int|bool|string)\s+(\w+)\s*=", line)
+                if match:
+                    self.assertNotIn(match.group(1), reserved,
+                                     f"{name} line {index + 1} shadows a Pine namespace")
 
     def test_continuation_lines_use_a_non_multiple_of_four_indent(self):
-        """Pine reads a wrapped line as a new statement unless its indent is odd.
-
-        A line continues the one before it when that line ends on an operator or
-        an open bracket. Those are the lines whose indent must not be a
-        multiple of four.
-        """
-        code = list(self._code_lines())
+        """Pine reads a wrapped line as a new statement unless its indent is odd."""
         checked = 0
-        for position, (index, line) in enumerate(code):
-            if position == 0:
-                continue
-            previous = code[position - 1][1].rstrip()
-            stripped = line.strip()
-            trails = previous.endswith((",", "+", "?", "(", ":", "and", "or"))
-            leads = stripped.startswith((":", "+ ", "? ", "and ", "or "))
-            if not (trails or leads):
-                continue
-            checked += 1
-            indent = len(line) - len(line.lstrip())
-            self.assertNotEqual(
-                indent % 4, 0,
-                f"line {index + 1} continues line {code[position - 1][0] + 1} "
-                f"but is indented {indent}, so Pine reads it as a new statement",
-            )
+        for name, _text, lines in self.each():
+            code = [(i, l) for i, l in enumerate(lines)
+                    if l.strip() and not l.strip().startswith("//")]
+            for position, (index, line) in enumerate(code):
+                if position == 0:
+                    continue
+                previous = code[position - 1][1].rstrip()
+                stripped = line.strip()
+                # " and" / " or" need the space: "anchor" ends with "or"
+                trails = previous.endswith((",", "+", "?", "(", ":", " and", " or"))
+                leads = stripped.startswith((":", "+ ", "? ", "and ", "or "))
+                if not (trails or leads):
+                    continue
+                checked += 1
+                indent = len(line) - len(line.lstrip())
+                self.assertNotEqual(
+                    indent % 4, 0,
+                    f"{name} line {index + 1} continues the line before it but is "
+                    f"indented {indent}, so Pine reads it as a new statement",
+                )
         self.assertGreater(checked, 10, "the continuation check matched nothing")
 
     def test_every_array_loop_is_guarded_against_an_empty_array(self):
-        """An empty array makes both loop shapes read index -1 and crash.
-
-        Pine picks the step direction itself, so `for i = 0 to size - 1` on an
-        empty array runs i = 0 then i = -1 - an out-of-bounds read at runtime,
-        not a compile error. The guard may sit several blocks up, so walk the
-        enclosing blocks rather than a fixed window.
-        """
-        patterns = (
-            r"for .*= 0 to array\.size\((\w+)\) - 1",
-            r"for .*= array\.size\((\w+)\) - 1 to 0",
-        )
+        """An empty array makes both loop shapes read index -1 and crash."""
+        patterns = (r"for .*= 0 to array\.size\((\w+)\) - 1",
+                    r"for .*= array\.size\((\w+)\) - 1 to 0")
         found = 0
-        for index, line in enumerate(self.lines):
-            match = None
-            for pattern in patterns:
-                match = match or re.search(pattern, line)
-            if not match:
-                continue
-            found += 1
-            name = match.group(1)
-            blocks = self._enclosing_blocks(index)
-            guarded = any(
-                re.search(rf"(array\.size\({name}\)|\b\w+)\s*>\s*0", block)
-                for block in blocks
-            )
-            self.assertTrue(
-                guarded,
-                f"array loop over {name} at line {index + 1} has no emptiness guard "
-                f"in its enclosing blocks: {blocks}",
-            )
+        for name, _text, lines in self.each():
+            for index, line in enumerate(lines):
+                match = None
+                for pattern in patterns:
+                    match = match or re.search(pattern, line)
+                if not match:
+                    continue
+                found += 1
+                guarded = any(
+                    re.search(rf"(array\.size\({match.group(1)}\)|\b\w+)\s*>\s*0", block)
+                    for block in self._enclosing_blocks(lines, index)
+                )
+                self.assertTrue(guarded, f"{name}: array loop at line {index + 1} is unguarded")
         self.assertGreater(found, 3, "the loop check matched nothing - pattern rotted")
 
     def test_no_function_assigns_to_a_global(self):
-        """Pine forbids it: "Cannot modify global variable in function".
+        """Pine forbids it: "Cannot modify global variable in function"."""
+        for name, _text, lines in self.each():
+            declared = set()
+            for line in lines:
+                if line.startswith(" ") or line.startswith("//") or not line.strip():
+                    continue
+                match = re.match(r"(?:var\s+)?(?:float|int|bool|string|line|label|box|table|"
+                                 r"color)?\s*(\w+)\s*(?::=|=)\s", line)
+                if match and "=>" not in line:
+                    declared.add(match.group(1))
+            for function, (index, body) in self._functions(lines).items():
+                for offset, line in enumerate(body):
+                    assigned = re.match(r"\s*(\w+)\s*:=", line)
+                    if assigned and assigned.group(1) in declared:
+                        self.fail(f"{name}: {function}() assigns to the global "
+                                  f"{assigned.group(1)!r} on line {index + offset + 2}")
 
-        Reading a global inside a function is fine; `:=` on one is a compile
-        error, and it is an easy mistake to make when refactoring a helper out
-        of the main block.
+    def test_tuple_returning_functions_are_destructured(self):
+        """A bare call to a function whose last line is a tuple does not compile."""
+        for name, _text, lines in self.each():
+            tuple_funcs = {
+                fn for fn, (_i, body) in self._functions(lines).items()
+                if any(re.match(r"\s*\[[\w, ]+\]\s*$", b) for b in body[-3:] if b.strip())
+            }
+            for index, line in enumerate(lines):
+                stripped = line.strip()
+                for fn in tuple_funcs:
+                    if re.match(rf"^{fn}\(", stripped) and not stripped.endswith("=>"):
+                        self.fail(f"{name} line {index + 1}: {fn}() returns a tuple but the "
+                                  f"call is not destructured")
+
+    def test_var_state_is_not_shared_between_call_sites(self):
+        """`var` inside a function is per call site.
+
+        Calling such a function from inside another function gives every caller
+        of the outer one the SAME state, which is almost never intended.
         """
-        globals_declared = set()
-        for line in self.lines:
-            if line.startswith(" ") or line.startswith("//") or not line.strip():
-                continue
-            match = re.match(r"(?:var\s+)?(?:float|int|bool|string|line|label|box|table|color)?\s*"
-                             r"(\w+)\s*(?::=|=)\s", line)
-            if match and "=>" not in line:
-                globals_declared.add(match.group(1))
-
-        in_function = False
-        for index, line in enumerate(self.lines):
-            stripped = line.strip()
-            if not stripped or stripped.startswith("//"):
-                continue
-            indent = len(line) - len(line.lstrip())
-            if indent == 0:
-                in_function = stripped.endswith("=>")
-                continue
-            if not in_function:
-                continue
-            assigned = re.match(r"(\w+)\s*:=", stripped)
-            if assigned and assigned.group(1) in globals_declared:
-                self.fail(
-                    f"line {index + 1} assigns to the global "
-                    f"{assigned.group(1)!r} inside a function: {stripped}"
-                )
+        for name, _text, lines in self.each():
+            functions = self._functions(lines)
+            stateful = {fn for fn, (_i, body) in functions.items()
+                        if any(re.match(r"\s+var\s", b) for b in body)}
+            for outer, (_i, body) in functions.items():
+                if outer in stateful:
+                    continue
+                for line in body:
+                    for fn in stateful:
+                        if re.search(rf"\b{fn}\(", line):
+                            self.fail(
+                                f"{name}: {outer}() calls {fn}(), which keeps `var` state - "
+                                f"every caller of {outer}() would share one copy"
+                            )
 
     def test_is_plain_ascii(self):
-        """Smart quotes and dashes pasted into the Pine editor break parsing."""
-        for number, line in enumerate(self.lines, 1):
-            for char in line:
-                self.assertLess(ord(char), 128,
-                                f"non-ascii {char!r} on line {number}")
+        for name, _text, lines in self.each():
+            for index, line in enumerate(lines):
+                for char in line:
+                    self.assertLess(ord(char), 128, f"{name} line {index + 1}: non-ascii {char!r}")
 
     def test_brackets_balance(self):
-        body = re.sub(r'"(\\.|[^"\\])*"', '""', self.text)
-        self.assertEqual(body.count("("), body.count(")"))
-        self.assertEqual(body.count("["), body.count("]"))
+        for name, text, _lines in self.each():
+            body = re.sub(r'"(\\.|[^"\\])*"', '""', text)
+            self.assertEqual(body.count("("), body.count(")"), name)
+            self.assertEqual(body.count("["), body.count("]"), name)
 
     def test_state_changes_happen_on_closed_bars(self):
-        self.assertIn("if barstate.isconfirmed", self.text)
-        self.assertIn("alert.freq_once_per_bar_close", self.text)
-        self.assertIn("lookahead = barmerge.lookahead_off", self.text)
-        self.assertNotIn("lookahead_on", self.text)
+        for name, text, _lines in self.each():
+            self.assertIn("if barstate.isconfirmed", text, name)
+            self.assertIn("alert.freq_once_per_bar_close", text, name)
+            self.assertIn("lookahead = barmerge.lookahead_off", text, name)
+            self.assertNotIn("lookahead_on", text, name)
 
 
 if __name__ == "__main__":

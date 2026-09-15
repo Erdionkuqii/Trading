@@ -108,11 +108,14 @@ mechmodel/
 │   ├── swings.py      fraktal-deteksjon, batch + streaming, sweep-sjekk
 │   ├── fvg.py         FVG-deteksjon, fyllingsgrad, mitigering, inversjon (IFVG)
 │   ├── sessions.py    session-vinduer med DST, CME-døgn (18:00 New York)
+│   ├── bias.py        steg 1: respekterte vs disrespekterte gap + DOL
+│   ├── keylevels.py   steg 2: FVG, intermediate, CISD, rejection block
 │   ├── structure.py   impuls/rip-deteksjon for Continuation steg 1
 │   ├── liquidity.py   nivåbok med prioritet, treff-deteksjon og konsumering
 │   └── stats.py       rullerende ATR
 ├── models/
 │   ├── base.py        felles tilstandsmaskin: sweep → IFVG → signal
+│   ├── fourstep.py    modellen fra videoen: bias → key level → leg-IFVG
 │   ├── mech.py        Mech Model (steg 1 + target-regel)
 │   └── continuation.py Continuation Model (rip, retrace, target-regel)
 ├── engine.py          multi-timeframe-motor som binder alt sammen
@@ -125,8 +128,12 @@ mechmodel/
 ├── sweep.py           parametersweep med in-sample/holdout
 └── cli.py             kommandolinje
 
+docs/
+└── STRATEGY.md        modellen slik koden forstår den - rett den, og koden følger
+
 tradingview/
-└── mech_model.pine    begge modellene portert til Pine Script v5
+├── four_step_model.pine   modellen fra videoen (bias, key levels, leg-IFVG)
+└── mech_model.pine        tidligere versjon (ekstern likviditet -> sweep -> IFVG)
 
 deploy/
 ├── mechmodel-live.service   systemd-unit
@@ -326,6 +333,26 @@ eller motoren (`MultiNotifier.errors` samler feilene).
 ## TradingView
 
 Det finnes tre veier, og de utelukker ikke hverandre.
+
+### `four_step_model.pine` — modellen fra videoen
+
+Dette er den som følger strategien slik den er beskrevet i
+[docs/STRATEGY.md](docs/STRATEGY.md), og den du skal bruke:
+
+1. **Bias** — sett den selv (`Long only` / `Short only`) etter at du har lest
+   daily om morgenen, eller la scriptet score respekterte mot disrespekterte
+   gap på daily/4H/1H. Ingenting trades mot den.
+2. **Key levels** — ufylt FVG, intermediate high/low inne i et allerede
+   tappet gap (gyldig først når det er *sveipet*), CISD og rejection block,
+   på 5m og 15m. De tegnes til de blir tappet.
+3. **Entry** — manipulasjonsbenet er bevegelsen inn i nivået. Kun gap dannet
+   *inne i* det benet teller, og den høyeste tidsrammen av dem vinner
+   (1m/2m/3m/4m/5m). Entry på body close gjennom det gapet.
+4. **Execution** — stop på benets ekstrem, target nærmeste åpenbare swing
+   begrenset til 3R, 09:30–11:00 New York, maks to trades per dag.
+
+Statuslinjen viser bias, om du er i vinduet, hvilket steg oppsettet er på og
+hvor mange trades du har tatt i dag.
 
 ### Vei A — Pine-indikator som kjører i TradingView
 
@@ -554,7 +581,7 @@ hvert som det forlenges i stedet for å arme et nytt oppsett per candle).
 ## Tester
 
 ```bash
-python -m unittest discover -s tests -t .     # 185 tester, ingen avhengigheter
+python -m unittest discover -s tests -t .     # 215 tester, ingen avhengigheter
 # eller: pytest
 ```
 

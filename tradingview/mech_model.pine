@@ -395,7 +395,7 @@ if barstate.isconfirmed
 
     [chInvBull, chInvBear, chInvTop, chInvBot, chInvBar] = updateZones(zChart)
     [mdInvBull, mdInvBear, mdInvTop, mdInvBot, mdInvBar] = updateZones(zMid)
-    updateZones(zExt)
+    [xInvBull, xInvBear, xInvTop, xInvBot, xInvBar] = updateZones(zExt)
 
     // ---- gaps --------------------------------------------------------------
     if high[2] < low and (low - high[2]) > minGap
