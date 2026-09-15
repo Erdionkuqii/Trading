@@ -74,6 +74,15 @@ class EngineConfig:
     ifvg_lookback_minutes: int = 45
     #: sweep must clear the swing by this many ticks
     sweep_buffer_ticks: float = 0.0
+    #: How step 2 (the manipulation) may be satisfied.
+    #:   "internal"  - a fresh internal swing must form after the level is
+    #:                 tagged and then be swept (strictest, fires rarely)
+    #:   "level_tag" - tagging the external level IS the sweep
+    #:   "either"    - tagging the level arms the entry immediately, and an
+    #:                 internal swing sweep still counts when it happens
+    sweep_mode: Literal["internal", "level_tag", "either"] = "either"
+    #: also accept an internal swing swept on the same side as the trade
+    allow_opposite_sweep: bool = False
 
     # -- state machine timeouts (minutes) --------------------------------
     max_wait_sweep_minutes: int = 90

@@ -124,44 +124,115 @@ class PineSourceTests(unittest.TestCase):
 
     def test_does_not_shadow_pine_namespaces(self):
         reserved = {"size", "color", "line", "box", "label", "table", "math", "str",
-                    "array", "shape", "location", "extend", "format", "position", "alert"}
+                    "array", "shape", "location", "extend", "format", "position", "alert",
+                    "session", "text", "display", "xloc", "yloc", "barmerge", "scale",
+                    "currency", "strategy", "order", "plot", "input", "timeframe"}
         for number, line in enumerate(self.lines, 1):
             match = re.match(r"\s*(?:var\s+)?(?:float|int|bool|string)\s+(\w+)\s*=", line)
             if match:
                 self.assertNotIn(match.group(1), reserved,
                                  f"line {number} shadows a Pine namespace")
 
-    def test_continuation_lines_use_a_non_multiple_of_four_indent(self):
-        openers = ("(", ",", "+", "?")
-        for number, line in enumerate(self.lines, 1):
+    def _code_lines(self):
+        """(index, line) for lines that carry code."""
+        for index, line in enumerate(self.lines):
             stripped = line.strip()
-            if not stripped or stripped.startswith("//"):
+            if stripped and not stripped.startswith("//"):
+                yield index, line
+
+    def test_continuation_lines_use_a_non_multiple_of_four_indent(self):
+        """Pine reads a wrapped line as a new statement unless its indent is odd.
+
+        A line continues the one before it when that line ends on an operator or
+        an open bracket. Those are the lines whose indent must not be a
+        multiple of four.
+        """
+        code = list(self._code_lines())
+        checked = 0
+        for position, (index, line) in enumerate(code):
+            if position == 0:
                 continue
-            if stripped.startswith((":", "bgcolor", "color =", "style =", "text_color",
-                                    "textcolor", "max_boxes", "request.security")):
-                indent = len(line) - len(line.lstrip())
-                self.assertNotEqual(indent % 4, 0,
-                                    f"line {number} would be parsed as a new statement")
+            previous = code[position - 1][1].rstrip()
+            stripped = line.strip()
+            trails = previous.endswith((",", "+", "?", "(", ":", "and", "or"))
+            leads = stripped.startswith((":", "+ ", "? ", "and ", "or "))
+            if not (trails or leads):
+                continue
+            checked += 1
+            indent = len(line) - len(line.lstrip())
+            self.assertNotEqual(
+                indent % 4, 0,
+                f"line {index + 1} continues line {code[position - 1][0] + 1} "
+                f"but is indented {indent}, so Pine reads it as a new statement",
+            )
+        self.assertGreater(checked, 10, "the continuation check matched nothing")
 
     def test_every_array_loop_is_guarded_against_an_empty_array(self):
         """An empty array makes both loop shapes read index -1 and crash.
 
         Pine picks the step direction itself, so `for i = 0 to size - 1` on an
         empty array runs i = 0 then i = -1 - an out-of-bounds read at runtime,
-        not a compile error.
+        not a compile error. The guard may sit several blocks up, so walk the
+        enclosing blocks rather than a fixed window.
         """
         patterns = (
-            r"for .*= 0 to array\.size\(\w+\) - 1",
-            r"for .*= array\.size\(\w+\) - 1 to 0",
+            r"for .*= 0 to array\.size\((\w+)\) - 1",
+            r"for .*= array\.size\((\w+)\) - 1 to 0",
         )
         found = 0
-        for number, line in enumerate(self.lines, 1):
-            if not any(re.search(p, line) for p in patterns):
+        for index, line in enumerate(self.lines):
+            match = None
+            for pattern in patterns:
+                match = match or re.search(pattern, line)
+            if not match:
                 continue
             found += 1
-            window = "\n".join(self.lines[max(0, number - 4):number])
-            self.assertIn("> 0", window, f"unguarded array loop at line {number}")
+            name = match.group(1)
+            blocks = self._enclosing_blocks(index)
+            guarded = any(
+                re.search(rf"(array\.size\({name}\)|\b\w+)\s*>\s*0", block)
+                for block in blocks
+            )
+            self.assertTrue(
+                guarded,
+                f"array loop over {name} at line {index + 1} has no emptiness guard "
+                f"in its enclosing blocks: {blocks}",
+            )
         self.assertGreater(found, 3, "the loop check matched nothing - pattern rotted")
+
+    def test_no_function_assigns_to_a_global(self):
+        """Pine forbids it: "Cannot modify global variable in function".
+
+        Reading a global inside a function is fine; `:=` on one is a compile
+        error, and it is an easy mistake to make when refactoring a helper out
+        of the main block.
+        """
+        globals_declared = set()
+        for line in self.lines:
+            if line.startswith(" ") or line.startswith("//") or not line.strip():
+                continue
+            match = re.match(r"(?:var\s+)?(?:float|int|bool|string|line|label|box|table|color)?\s*"
+                             r"(\w+)\s*(?::=|=)\s", line)
+            if match and "=>" not in line:
+                globals_declared.add(match.group(1))
+
+        in_function = False
+        for index, line in enumerate(self.lines):
+            stripped = line.strip()
+            if not stripped or stripped.startswith("//"):
+                continue
+            indent = len(line) - len(line.lstrip())
+            if indent == 0:
+                in_function = stripped.endswith("=>")
+                continue
+            if not in_function:
+                continue
+            assigned = re.match(r"(\w+)\s*:=", stripped)
+            if assigned and assigned.group(1) in globals_declared:
+                self.fail(
+                    f"line {index + 1} assigns to the global "
+                    f"{assigned.group(1)!r} inside a function: {stripped}"
+                )
 
     def test_is_plain_ascii(self):
         """Smart quotes and dashes pasted into the Pine editor break parsing."""

@@ -83,9 +83,14 @@ class MarketContext:
 
 @dataclass
 class SweepInfo:
-    """The internal swing that got taken out, and how far the leg ran."""
+    """What took liquidity, and how far that leg ran.
 
-    swing: SwingPoint
+    ``swing`` is None when the tag of the external level itself counted as the
+    sweep - there is no internal swing to point at, only the extreme of the
+    move into the level.
+    """
+
+    swing: SwingPoint | None
     ts: datetime
     extreme: float
 
@@ -96,7 +101,12 @@ class SweepInfo:
             self.extreme = min(self.extreme, candle.low)
 
     def to_dict(self) -> dict:
-        return {"swing": self.swing.to_dict(), "ts": self.ts.isoformat(), "extreme": self.extreme}
+        return {
+            "swing": self.swing.to_dict() if self.swing else None,
+            "source": "internal swing" if self.swing else "external level tag",
+            "ts": self.ts.isoformat(),
+            "extreme": self.extreme,
+        }
 
 
 @dataclass
@@ -160,9 +170,14 @@ class Signal:
         if level:
             tag = "external" if ctx.get("external_level") else "target level"
             lines.append(f"{tag} {level.get('label')} @ {level.get('price')}")
-        if ctx.get("sweep"):
-            swing = ctx["sweep"].get("swing", {})
-            lines.append(f"sweep    {swing.get('timeframe','')} swing {swing.get('kind','')} @ {swing.get('price')}")
+        sweep = ctx.get("sweep")
+        if sweep:
+            swing = sweep.get("swing")
+            lines.append(
+                f"sweep    {swing['timeframe']} swing {swing['kind']} @ {swing['price']:g}"
+                if swing
+                else f"sweep    {sweep.get('source', 'level tag')} (extreme {sweep.get('extreme')})"
+            )
         if ctx.get("target_source"):
             lines.append(f"target from {ctx['target_source']}")
         return "\n".join(lines)
@@ -277,6 +292,7 @@ class BaseDetector:
         if candidate.state is SetupState.WAITING_FOR_IFVG:
             if candidate.sweep is not None:
                 candidate.sweep.update_extreme(ctx.candle, candidate.direction)
+            self._note_late_sweep(candidate, ctx)
             return self._track_ifvg(candidate, ctx)
         return None
 
@@ -284,31 +300,56 @@ class BaseDetector:
         """Continuation step 2 - price pulls back into an internal FVG."""
         return None
 
-    def _track_sweep(self, candidate: Candidate, ctx: MarketContext) -> None:
-        """Step 2: a fresh internal swing forms and is then swept."""
+    def _note_late_sweep(self, candidate: Candidate, ctx: MarketContext) -> None:
+        """An internal swing swept after the setup was already armed.
+
+        Only bookkeeping: it names the swing in the alert and can widen the
+        protected extreme, but the setup is live either way.
+        """
+        if self.config.sweep_mode != "either" or candidate.sweep is None:
+            return
+        if candidate.sweep.swing is not None:
+            return
+        swing = self._swept_swing(candidate, ctx)
+        if swing is not None:
+            candidate.sweep.swing = swing
+            candidate.note(
+                ctx.ts, f"internal {swing.timeframe} swing {swing.kind} @ {swing.price:g} swept"
+            )
+
+    def _swept_swing(self, candidate: Candidate, ctx: MarketContext) -> SwingPoint | None:
+        """Collect fresh internal swings and report one taken out by this candle."""
         cfg = self.config
-        kind = sweep_swing_kind(candidate.direction)
+        wanted = sweep_swing_kind(candidate.direction)
         window_start = self._sweep_window_start(candidate)
         for swing in ctx.new_swings.get(cfg.sweep_tf, ()):
-            if swing.kind == kind and swing.ts >= window_start:
+            if swing.ts < window_start:
+                continue
+            if swing.kind == wanted or cfg.allow_opposite_sweep:
                 candidate.watched_swings.append(swing)
         if len(candidate.watched_swings) > 12:
             del candidate.watched_swings[:-12]
-
         for swing in reversed(candidate.watched_swings):
             if swing.is_swept_by(ctx.candle, cfg.sweep_buffer):
-                extreme = ctx.candle.high if candidate.direction == "short" else ctx.candle.low
-                candidate.sweep = SweepInfo(swing, ctx.candle.ts, extreme)
-                candidate.note(
-                    ctx.ts,
-                    f"internal {swing.timeframe} swing {swing.kind} @ {swing.price:g} swept",
-                )
-                candidate.transition(
-                    ctx.ts,
-                    SetupState.WAITING_FOR_IFVG,
-                    ctx.ts + timedelta(minutes=cfg.max_wait_ifvg_minutes),
-                )
-                return
+                return swing
+        return None
+
+    def _track_sweep(self, candidate: Candidate, ctx: MarketContext) -> None:
+        """Step 2: a fresh internal swing forms and is then swept."""
+        cfg = self.config
+        swing = self._swept_swing(candidate, ctx)
+        if swing is None:
+            return
+        extreme = ctx.candle.high if candidate.direction == "short" else ctx.candle.low
+        candidate.sweep = SweepInfo(swing, ctx.candle.ts, extreme)
+        candidate.note(
+            ctx.ts, f"internal {swing.timeframe} swing {swing.kind} @ {swing.price:g} swept"
+        )
+        candidate.transition(
+            ctx.ts,
+            SetupState.WAITING_FOR_IFVG,
+            ctx.ts + timedelta(minutes=cfg.max_wait_ifvg_minutes),
+        )
 
     def _sweep_window_start(self, candidate: Candidate) -> datetime:
         """Internal swings must form *after* the setup was armed."""

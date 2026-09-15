@@ -145,3 +145,91 @@ class MechTimeframePriorityTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MechSweepModeTests(unittest.TestCase):
+    """How step 2 may be satisfied.
+
+    The strict path (an internal swing must form after the level is tagged and
+    then be swept) is what the other tests in this file exercise. The shipped
+    default treats the tag of the external level as the liquidity grab, so a
+    setup that never prints a clean internal swing still trades.
+    """
+
+    def test_level_tag_alone_arms_the_entry(self):
+        engine, signals = run(mech_candles(setup=False), mech_config(sweep_mode="level_tag"))
+        states = [c.state for c in engine.active_candidates]
+        self.assertIn(SetupState.WAITING_FOR_IFVG, states)
+        self.assertNotIn(SetupState.WAITING_FOR_SWEEP, states)
+
+    def test_strict_mode_still_waits_for_the_internal_swing(self):
+        engine, signals = run(mech_candles(setup=False), mech_config(sweep_mode="internal"))
+        self.assertEqual(
+            [c.state for c in engine.active_candidates], [SetupState.WAITING_FOR_SWEEP]
+        )
+
+    def test_a_setup_with_no_internal_swing_still_fires(self):
+        """The case the strict path dropped: inversion without a clean sweep."""
+        rows = mech_rows(setup=False)
+        rows += [
+            (5019.2, 5021.0, 5018.5, 5020.5),   # c1 of the entry gap
+            (5020.5, 5025.0, 5020.25, 5024.75),  # c2 displacement
+            (5025.0, 5025.5, 5022.0, 5025.0),   # c3: gap [5021, 5022], no swing swept
+            (5025.0, 5025.2, 5019.0, 5019.5),   # closes below the gap -> IFVG
+        ]
+        strict = run(from_rows(rows), mech_config(sweep_mode="internal"))[1]
+        loose = run(from_rows(rows), mech_config(sweep_mode="either"))[1]
+        self.assertEqual(strict, [])
+        self.assertEqual(len(loose), 1)
+        self.assertEqual(loose[0].direction, "short")
+
+    def test_the_sweep_context_says_where_the_liquidity_came_from(self):
+        _, signals = run(mech_candles(), mech_config(sweep_mode="level_tag"))
+        self.assertEqual(len(signals), 1)
+        sweep = signals[0].context["sweep"]
+        self.assertIsNone(sweep["swing"])
+        self.assertEqual(sweep["source"], "external level tag")
+        self.assertIn("level tag", signals[0].describe())
+
+    def test_either_mode_fires_no_later_than_the_strict_path(self):
+        """Armed on the tag, it takes the first valid IFVG instead of waiting."""
+        strict = run(mech_candles(), mech_config(sweep_mode="internal"))[1]
+        loose = run(mech_candles(), mech_config(sweep_mode="either"))[1]
+        self.assertEqual(len(strict), 1)
+        self.assertEqual(len(loose), 1)
+        self.assertLess(loose[0].ts, strict[0].ts)
+
+    def test_a_sweep_that_happens_before_the_entry_gap_is_recorded(self):
+        """When the swing is taken out first, the alert still names it."""
+        rows = mech_rows(setup=False)
+        rows += [
+            # internal swing high @ 5026, built from overlapping candles so no
+            # gap forms to trigger the entry early
+            (5021.0, 5023.0, 5020.5, 5022.5),
+            (5022.5, 5026.0, 5022.0, 5025.0),
+            (5025.0, 5025.5, 5023.0, 5023.5),
+            (5023.5, 5024.0, 5021.0, 5021.5),
+            (5021.5, 5026.5, 5021.0, 5026.0),   # sweeps 5026
+            # only now the entry gap forms and inverts
+            (5026.0, 5026.5, 5025.0, 5025.5),
+            (5025.5, 5029.0, 5025.3, 5028.5),
+            (5028.5, 5030.0, 5027.0, 5029.5),   # bullish gap [5026.5, 5027]
+            (5029.5, 5029.7, 5025.0, 5025.5),   # closes below it -> short
+        ]
+        _, signals = run(from_rows(rows), mech_config(sweep_mode="either"))
+        self.assertEqual(len(signals), 1)
+        swing = signals[0].context["sweep"]["swing"]
+        self.assertIsNotNone(swing, "the swept internal swing should be named")
+        self.assertEqual(swing["kind"], "high")
+        self.assertIn("swept", " ".join(signals[0].context["log"]))
+
+    def test_stop_protects_the_extreme_of_the_move_into_the_level(self):
+        _, signals = run(mech_candles(), mech_config(sweep_mode="level_tag"))
+        signal = signals[0]
+        self.assertGreater(signal.stop, signal.entry)
+        self.assertGreaterEqual(signal.stop, 5028.5)   # above the highest high after the tag
+
+    def test_opposite_side_sweeps_are_off_by_default(self):
+        default = mech_config()
+        self.assertFalse(default.allow_opposite_sweep)
+        self.assertTrue(default.with_(allow_opposite_sweep=True).allow_opposite_sweep)

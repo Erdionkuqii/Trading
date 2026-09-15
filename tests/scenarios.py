@@ -45,12 +45,18 @@ def mech_candles(**kwargs):
 
 
 def mech_config(**overrides):
-    """Only 1H swings count as external liquidity, so the script is unambiguous."""
+    """Only 1H swings count as external liquidity, so the script is unambiguous.
+
+    ``sweep_mode="internal"`` is the strict path: an internal swing must form
+    after the level is tagged and then be swept.  The shipped default is
+    "either", covered in its own tests.
+    """
     base = dict(
         models=("mech",),
         entry_tfs=(1,),
         external_fvg_tfs=(),
         structure_tfs=(60,),
+        sweep_mode="internal",
     )
     base.update(overrides)
     return EngineConfig.for_instrument("ES", **base)
@@ -100,6 +106,7 @@ def continuation_config(**overrides):
         external_fvg_tfs=(),
         structure_tfs=(60,),
         retrace_fvg_tfs=(5,),
+        sweep_mode="internal",
     )
     base.update(overrides)
     return EngineConfig.for_instrument("ES", **base)

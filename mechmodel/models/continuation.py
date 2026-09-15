@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 from typing import Sequence
 
 from ..core.structure import find_impulse
-from .base import BaseDetector, Candidate, MarketContext, SetupState
+from .base import BaseDetector, Candidate, MarketContext, SetupState, SweepInfo
 
 
 class ContinuationDetector(BaseDetector):
@@ -139,10 +139,21 @@ class ContinuationDetector(BaseDetector):
                 f"step 2: retrace into {gap.timeframe} {gap.direction} FVG "
                 f"[{gap.bottom:g}, {gap.top:g}]",
             )
+            # the retrace into the gap is the same kind of liquidity grab the
+            # Mech Model gets from tagging an external level
+            tag_is_sweep = cfg.sweep_mode in ("level_tag", "either")
+            if tag_is_sweep:
+                extreme = candle.low if candidate.direction == "long" else candle.high
+                candidate.sweep = SweepInfo(None, candle.ts, extreme)
+                candidate.note(ctx.ts, "step 3: the retrace into the gap is the liquidity grab")
             candidate.transition(
                 ctx.ts,
-                SetupState.WAITING_FOR_SWEEP,
-                ctx.ts + timedelta(minutes=cfg.max_wait_sweep_minutes),
+                SetupState.WAITING_FOR_IFVG if tag_is_sweep else SetupState.WAITING_FOR_SWEEP,
+                ctx.ts
+                + timedelta(
+                    minutes=cfg.max_wait_sweep_minutes
+                    + (cfg.max_wait_ifvg_minutes if tag_is_sweep else 0)
+                ),
             )
             return
 

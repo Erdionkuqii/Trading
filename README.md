@@ -223,6 +223,8 @@ Alle terskler ligger i `EngineConfig` (`mechmodel/config.py`). Ferdige filer:
 | `stop_reference` | `"widest"` | `sweep`, `fvg` eller den sikreste av de to |
 | `entry_mode` | `"close"` | `close` = lukk på inverteringscandlen, `retest` = vent på retest |
 | `require_highest_tf_gap` | `true` | hold igjen et 1m-trigger mens et 5m-gap fortsatt er gyldig |
+| `sweep_mode` | `"either"` | hva som teller som likviditetsgrep i steg 2: `level_tag`, `internal` eller `either` |
+| `allow_opposite_sweep` | `false` | godta også en intern swing sveipet på samme side som tradet |
 | `min_rr` | `1.0` | signaler under dette forkastes |
 | `fallback_rr` | `1.0` | fast RR når ingen FVG-target finnes |
 | `min_stop_ticks` / `max_stop_ticks` | `4` / `200` | fornuftssjekk på risiko |
@@ -347,9 +349,41 @@ Discord og ingen varsler.
 For Telegram trengs et mellomledd (TradingView kan ikke sette Telegrams
 query-parametere), så der er vei B enklere.
 
-Alarmene bruker `alert.freq_once_per_bar_close`, alle tilstandsendringer skjer
-på `barstate.isconfirmed`, og alle høyere tidsrammer hentes med
-`lookahead_off` — et signal som er printet flytter seg ikke.
+#### Handelsvindu og confluence
+
+Likviditet samles **døgnet rundt** — Asia og London high/low, forrige dags
+range, forrige NY AM high/low, 1H- og 4H-swings, ufylte 15m-gap. Signaler
+printes bare **inne i handelsvinduet** (`0930-1100` New York som standard).
+Du får altså all confluence fra de andre sessionene uten at de genererer
+trades. Vinduet shades lyst på charten.
+
+Et nivå som ble tagget før åpning holder seg gyldig inn i vinduet, så et treff
+09:00 kan fortsatt trigge 09:35.
+
+#### Steg 2 — hva som teller som likviditetsgrep
+
+Dette er innstillingen som avgjør hvor ofte indikatoren gir signal:
+
+| Valg | Betydning |
+|---|---|
+| `Level tag` | Selve treffet på det eksterne nivået **er** grepet. Setupet begynner å lete etter entry-gapet med en gang. |
+| `Internal swing swept` | Streng versjon: en ny intern swing må dannes etter treffet og deretter sveipes. Gir klart færrest signaler. |
+| `Level tag or internal sweep` (standard) | Armer på treffet, og navngir en intern sweep i varselet når den skjer. |
+
+#### Hva som tegnes
+
+Charten holdes ryddig med vilje:
+
+* bare de nærmeste 3 urørte likviditetsnivåene over og under pris (justerbart);
+  resten dimmes bort til de blir relevante
+* bare ufylte 15m-gap som bokser (maks 3), og de slettes i det de fylles —
+  ingen døde soner som blir liggende
+* 5m-gap er avskrudd som standard (det var her mesteparten av rotet lå)
+* et lite merke på nivået mens et setup bygger seg opp, som forsvinner når det
+  trigger eller dør
+* ved signal: den inverterte gap-sonen tegnes, slik at du kan velge entry selv
+  inne i den, sammen med entry/stop/target og én kompakt etikett
+* én statuslinje oppe til høyre i stedet for en tabell
 
 **Dette er forenklet i forhold til Python-motoren** (bevisst, for at Pine skal
 holde seg lesbar og rask):
@@ -360,10 +394,10 @@ holde seg lesbar og rask):
 | sporer de 12 siste interne swingene | sporer den siste |
 | timeout i minutter | timeout i *barer* på chart-tidsrammen |
 | impuls måles på 5m med 5m ATR | impuls måles på chart-TF med 5m ATR |
-| entry-TF-prioritet 5m → 3m → 1m | 5m (innstillbar) → chart-TF |
-| full sporlogg per oppsett | statustabell + etikett på signalet |
+| full sporlogg per oppsett | statuslinje + etikett på signalet |
 
-Backtesten i Python er fortsatt fasiten når du skal måle modellene.
+Backtesten i Python er fortsatt fasiten når du skal måle modellene, og
+`sweep_mode` der speiler valget over, slik at de to måler det samme.
 
 ### Vei B — Python som hjerne, TradingView som chart
 

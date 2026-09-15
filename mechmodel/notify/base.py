@@ -24,9 +24,12 @@ def format_signal(signal: Signal, style: str = "text") -> str:
     if level:
         label = "external" if ctx.get("external_level") else "target level"
         rows.append((label, f"{level.get('label')} @ {level.get('price')}"))
-    sweep = (ctx.get("sweep") or {}).get("swing")
-    if sweep:
-        rows.append(("sweep", f"{sweep.get('timeframe')} swing {sweep.get('kind')} @ {sweep.get('price')}"))
+    sweep = ctx.get("sweep") or {}
+    swing = sweep.get("swing")
+    if swing:
+        rows.append(("sweep", f"{swing['timeframe']} swing {swing['kind']} @ {swing['price']:g}"))
+    elif sweep:
+        rows.append(("sweep", f"{sweep.get('source', 'level tag')}"))
     if ctx.get("target_source"):
         rows.append(("target from", str(ctx["target_source"])))
     if ctx.get("sessions"):

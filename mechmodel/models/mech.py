@@ -2,7 +2,8 @@
 
 1. price hits an external liquidity level (15m+ unfilled FVG, 1H/4H swing,
    session high/low, previous day high/low)
-2. an internal swing forms on the entry timeframe and is swept (manipulation)
+2. liquidity is taken - by the tag of the level itself, by an internal swing
+   being swept, or both, depending on ``sweep_mode``
 3. a 5m-or-lower FVG inverts -> entry (highest valid timeframe wins)
 4. stop beyond the swept leg / the entry gap
 5. target the nearest unfilled 5m or 15m FVG, else a fixed 1:1
@@ -13,7 +14,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 from ..core.candles import format_timeframe
-from .base import BaseDetector, Candidate, MarketContext, SetupState
+from .base import BaseDetector, Candidate, MarketContext, SetupState, SweepInfo
 
 
 class MechDetector(BaseDetector):
@@ -29,13 +30,21 @@ class MechDetector(BaseDetector):
                 continue
             if not self._room_for_candidate():
                 break
+            # With sweep_mode "level_tag" or "either" the tag of the level is
+            # itself the liquidity grab, so the setup goes straight to watching
+            # for the entry gap instead of waiting for a second event.
+            tag_is_sweep = cfg.sweep_mode in ("level_tag", "either")
+            state = SetupState.WAITING_FOR_IFVG if tag_is_sweep else SetupState.WAITING_FOR_SWEEP
+            budget = cfg.max_wait_sweep_minutes + (
+                cfg.max_wait_ifvg_minutes if tag_is_sweep else 0
+            )
             candidate = Candidate(
                 model=self.name,
                 direction=direction,
-                state=SetupState.WAITING_FOR_SWEEP,
+                state=state,
                 created_ts=ctx.ts,
                 updated_ts=ctx.ts,
-                deadline=ctx.ts + timedelta(minutes=cfg.max_wait_sweep_minutes),
+                deadline=ctx.ts + timedelta(minutes=budget),
                 level=level,
             )
             candidate.note(
@@ -43,6 +52,10 @@ class MechDetector(BaseDetector):
                 f"step 1: hit {level.label} @ {level.price:g} "
                 f"(priority {level.priority}) -> {direction} bias",
             )
+            if tag_is_sweep:
+                extreme = hit.candle.high if direction == "short" else hit.candle.low
+                candidate.sweep = SweepInfo(None, hit.candle.ts, extreme)
+                candidate.note(ctx.ts, "step 2: the level tag is the liquidity grab")
             self.candidates.append(candidate)
 
     def _pre_entry_invalid(self, candidate: Candidate, ctx: MarketContext) -> str | None:
