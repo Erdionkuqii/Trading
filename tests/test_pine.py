@@ -273,6 +273,42 @@ class PineSourceTests(unittest.TestCase):
                                 f"every caller of {outer}() would share one copy"
                             )
 
+    def test_functions_do_not_use_undeclared_locals(self):
+        """A leftover `x += 1` after a refactor does not compile.
+
+        Anything assigned inside a function body must be declared there, be a
+        parameter, or be a global the function only reads.
+        """
+        for name, _text, lines in self.each():
+            globals_seen = set()
+            for line in lines:
+                if line.startswith(" ") or not line.strip() or line.strip().startswith("//"):
+                    continue
+                match = re.match(r"(?:var\s+)?(?:\w+\s+)?(\w+)\s*(?::=|=)\s", line)
+                if match and "=>" not in line:
+                    globals_seen.add(match.group(1))
+            for function, (index, body) in self._functions(lines).items():
+                header = " ".join(
+                    lines[i] for i in range(index, min(index + 4, len(lines)))
+                    if i == index or lines[i].startswith(" ")
+                )
+                params = set(re.findall(r"\b(\w+)\s*[,)]", header.split("(", 1)[-1]))
+                declared = set(params)
+                for offset, line in enumerate(body):
+                    stripped = line.strip()
+                    decl = re.match(r"(?:var\s+)?(?:float|int|bool|string|line|label|box|"
+                                    r"color|table)\s+(\w+)\s*=", stripped)
+                    if decl:
+                        declared.add(decl.group(1))
+                    for target in re.findall(r"^(\w+)\s*(?:\+=|-=|:=)", stripped):
+                        if target not in declared and target not in globals_seen:
+                            self.fail(
+                                f"{name}: {function}() assigns to {target!r} on line "
+                                f"{index + offset + 2} but never declares it"
+                            )
+                    for tup in re.findall(r"^\[([\w, ]+)\]\s*=", stripped):
+                        declared.update(x.strip() for x in tup.split(","))
+
     def test_is_plain_ascii(self):
         for name, _text, lines in self.each():
             for index, line in enumerate(lines):
