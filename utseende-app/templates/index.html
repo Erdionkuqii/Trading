@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="no">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Utseendevurdering</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <main>
+    <header class="topp">
+      <h1>Utseendevurdering</h1>
+      <p class="ingress">
+        Last opp et bilde rett forfra, og gjerne ett i profil. Du får en ærlig og kalibrert
+        vurdering der 5,0 er gjennomsnittet.
+      </p>
+    </header>
+
+    <form id="skjema" novalidate>
+      <div class="felter">
+        <section class="felt" data-felt="forfra">
+          <h2>Rett forfra <span class="merke krav">Påkrevd</span></h2>
+          <label class="slipp">
+            <input class="skjult" type="file" accept="image/jpeg,image/png,image/webp">
+            <span class="slipp-tom">
+              <svg viewBox="0 0 24 24" width="40" height="40" aria-hidden="true">
+                <path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"
+                      stroke-linejoin="round" d="M12 16V5m0 0-4 4m4-4 4 4M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3"/>
+              </svg>
+              <strong>Dra et bilde hit eller klikk for å velge</strong>
+              <span>jpg, png eller webp</span>
+            </span>
+            <img class="forhandsvisning" alt="Forhåndsvisning av bildet rett forfra" hidden>
+          </label>
+          <button type="button" class="fjern" hidden>Fjern bilde</button>
+          <p class="felt-feil" role="alert" hidden></p>
+        </section>
+
+        <section class="felt" data-felt="profil">
+          <h2>Profil <span class="merke">Anbefalt</span></h2>
+          <label class="slipp">
+            <input class="skjult" type="file" accept="image/jpeg,image/png,image/webp">
+            <span class="slipp-tom">
+              <svg viewBox="0 0 24 24" width="40" height="40" aria-hidden="true">
+                <path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"
+                      stroke-linejoin="round" d="M12 16V5m0 0-4 4m4-4 4 4M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3"/>
+              </svg>
+              <strong>Dra et bilde hit eller klikk for å velge</strong>
+              <span>Gir sikrere vurdering av kjevelinje, hake og proporsjoner</span>
+            </span>
+            <img class="forhandsvisning" alt="Forhåndsvisning av profilbildet" hidden>
+          </label>
+          <button type="button" class="fjern" hidden>Fjern bilde</button>
+          <p class="felt-feil" role="alert" hidden></p>
+        </section>
+      </div>
+
+      <p class="notis">
+        Kun bilder av voksne (18 år og eldre), og bare bilder du har lov til å bruke.
+        Bildene sendes til Claude for analyse og lagres ikke.
+      </p>
+
+      <div class="handling">
+        <button type="submit" id="vurder" class="knapp" disabled>Vurder</button>
+      </div>
+    </form>
+
+    <div id="laster" class="laster" role="status" aria-live="polite" hidden>
+      <div class="spinner" aria-hidden="true"></div>
+      <p id="laster-tekst" class="laster-tekst"></p>
+      <p class="liten">Grundige begrunnelser tar tid. Det kan gå opptil ett minutt.</p>
+    </div>
+
+    <div id="feil" class="feilboks" role="alert" hidden></div>
+
+    <section id="resultat" class="resultat" aria-live="polite" hidden></section>
+  </main>
+
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>
