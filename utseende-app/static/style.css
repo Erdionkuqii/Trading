@@ -299,14 +299,141 @@ p { margin: 0; }
 .tips { margin-top: 4px; color: var(--dempet); font-size: 0.9rem; }
 .tips strong { color: var(--tekst); font-weight: 600; }
 
-.ny { justify-self: start; }
+/* --- faner --- */
+
+.faner {
+  display: flex;
+  gap: 4px;
+  margin-top: 28px;
+  border-bottom: 1px solid var(--kant);
+}
+.fane {
+  margin-bottom: -1px;
+  padding: 10px 18px;
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  color: var(--dempet);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.fane:hover { color: var(--tekst); }
+.fane[aria-selected="true"] { color: var(--tekst); border-bottom-color: var(--aksent); }
+.fane:focus-visible { outline: 2px solid var(--aksent); outline-offset: -2px; border-radius: 6px; }
+
+/* --- lagre og bunn av resultat --- */
+
+.bunn { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; justify-content: space-between; }
+.lagre-rad { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.lagre-rad input {
+  min-width: 200px;
+  padding: 13px 14px;
+  background: var(--flate);
+  border: 1px solid var(--kant);
+  border-radius: 10px;
+  color: var(--tekst);
+  font: inherit;
+}
+.lagre-rad input:focus { outline: 2px solid var(--aksent); outline-offset: 1px; }
+.lagre-rad input:disabled { opacity: 0.6; }
+.lagre-status { color: var(--hoy); font-size: 0.9rem; }
+.lagre-status.feil { color: var(--feil); }
+
+/* --- sammenligning --- */
+
+.sammenlign-side { margin-top: 28px; display: grid; gap: 16px; }
+#sammenlign-innhold { display: grid; gap: 16px; }
+.tom-melding {
+  padding: 32px 16px;
+  background: var(--flate);
+  border: 1px solid var(--kant);
+  border-radius: var(--radius);
+  color: var(--dempet);
+  text-align: center;
+}
+.notater { display: grid; gap: 6px; }
+#sammenlign-innhold > .knapp { justify-self: start; }
+
+.tabell-ramme {
+  overflow-x: auto;
+  background: var(--flate);
+  border: 1px solid var(--kant);
+  border-radius: var(--radius);
+}
+.sammenlign { width: 100%; min-width: max-content; border-collapse: separate; border-spacing: 0; }
+.sammenlign th, .sammenlign td {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--kant);
+  text-align: center;
+  white-space: nowrap;
+}
+.sammenlign tbody tr:last-child th, .sammenlign tbody tr:last-child td { border-bottom: 0; }
+
+.sammenlign thead th { min-width: 150px; vertical-align: bottom; background: var(--flate-2); }
+.sammenlign thead th:first-child, .sammenlign tbody th[scope="row"] {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  min-width: 150px;
+  text-align: left;
+  font-weight: 500;
+  background: var(--flate);
+}
+.sammenlign thead th:first-child { background: var(--flate-2); z-index: 2; }
+
+.kol-innhold { display: grid; gap: 4px; justify-items: center; }
+.kol-innhold .plass { color: var(--dempet); font-size: 0.8rem; }
+.kol-innhold .navn { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
+.kol-innhold .merke, .kol-innhold .merke-plass {
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: 1.4rem;
+}
+.kol-innhold .merke { font-size: 0.65rem; padding: 0 8px; }
+.kol-knapper { display: flex; gap: 12px; }
+
+.lenkeknapp {
+  padding: 2px 0;
+  background: none;
+  border: 0;
+  color: var(--dempet);
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 400;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.lenkeknapp:hover { color: var(--tekst); }
+
+.sammenlign .gruppe-rad th {
+  position: sticky;
+  left: 0;
+  background: var(--flate-2);
+  color: var(--dempet);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-align: left;
+  text-transform: uppercase;
+}
+
+.celle-score { display: inline-block; padding: 2px 10px; border-radius: 8px; font-variant-numeric: tabular-nums; }
+.celle-etikett { display: block; color: var(--dempet); font-size: 0.75rem; }
+.sammenlign .ingen { color: var(--dempet); }
+.sammenlign td.beste .celle-score { font-weight: 700; background: rgba(111, 209, 160, 0.16); }
+.total-rad th, .total-rad td { padding-top: 14px; padding-bottom: 14px; }
+.total-rad .celle-score { font-size: 1.3rem; font-weight: 700; }
 
 @media (max-width: 720px) {
   main { padding-top: 28px; }
   .felter, .punkter { grid-template-columns: 1fr; }
   .slipp { min-height: 200px; }
+  .sammenlign th, .sammenlign td { padding-left: 10px; padding-right: 10px; }
+  .sammenlign thead th { min-width: 120px; }
+  .sammenlign thead th:first-child, .sammenlign tbody th[scope="row"] { min-width: 112px; }
   .knapp { width: 100%; }
-  .ny { justify-self: stretch; }
 }
 
 @media (prefers-reduced-motion: reduce) {

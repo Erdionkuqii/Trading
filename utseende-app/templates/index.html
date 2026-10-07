@@ -17,6 +17,14 @@
       </p>
     </header>
 
+    <div class="faner" role="tablist" aria-label="Visning">
+      <button type="button" class="fane" id="fane-vurdering" role="tab" aria-selected="true"
+              aria-controls="side-vurdering">Vurdering</button>
+      <button type="button" class="fane" id="fane-sammenlign" role="tab" aria-selected="false"
+              aria-controls="side-sammenlign">Sammenlign (0)</button>
+    </div>
+
+    <div id="side-vurdering" role="tabpanel" aria-labelledby="fane-vurdering">
     <form id="skjema" novalidate>
       <div class="felter">
         <section class="felt" data-felt="forfra">
@@ -75,8 +83,13 @@
     <div id="feil" class="feilboks" role="alert" hidden></div>
 
     <section id="resultat" class="resultat" aria-live="polite" hidden></section>
+    </div>
+
+    <section id="side-sammenlign" class="sammenlign-side" role="tabpanel" aria-labelledby="fane-sammenlign" hidden>
+      <div id="sammenlign-innhold"></div>
+    </section>
   </main>
 
-  <script src="{{ url_for('static', filename='app.js') }}"></script>
+  <script type="module" src="{{ url_for('static', filename='app.js') }}"></script>
 </body>
 </html>

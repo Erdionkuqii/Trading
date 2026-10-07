@@ -1,36 +1,12 @@
-"use strict";
+// Hovedmodul: innsending til backend, lasteindikator, faner og lagring av resultater.
+import { el } from "./felles.js";
+import { hentAlle, lagreNy } from "./lagring.js";
+import { bilder, initOpplasting, nullstillBilder } from "./opplasting.js";
+import { visSammenligning } from "./sammenlign.js";
+import { lagResultatDeler } from "./visning.js";
 
-const TILLATTE_TYPER = ["image/jpeg", "image/png", "image/webp"];
-const MAKS_ORIGINAL_BYTES = 15 * 1024 * 1024;
-const MAKS_SENDT_BYTES = 5 * 1024 * 1024;
-const MAKS_SIDE_PX = 1600;
 const TIMEOUT_MS = 240000;
 const STATUS_MS = 8000;
-
-const ANSIKT_FELT = [
-  ["kjevelinje", "Kjevelinje"],
-  ["kinnbein", "Kinnbein"],
-  ["hake", "Hake"],
-  ["symmetri", "Symmetri"],
-  ["proporsjoner", "Proporsjoner"],
-  ["oyeomraade", "Øyeområde"],
-];
-const KATEGORI_FELT = [
-  ["haar", "Hår"],
-  ["skjegg", "Skjegg"],
-  ["hud", "Hud"],
-  ["stil", "Stil og klær"],
-  ["holdning", "Holdning"],
-];
-const SCORE_ETIKETTER = [
-  [3, "Klart under snittet"],
-  [4.5, "Under snittet"],
-  [5.6, "Gjennomsnittlig"],
-  [7, "Over snittet"],
-  [8, "Klart over snittet"],
-  [9, "Langt over snittet"],
-  [Infinity, "Eksepsjonelt"],
-];
 const STATUS_TEKSTER = [
   "Leser bildene …",
   "Vurderer ansiktsstruktur …",
@@ -39,8 +15,6 @@ const STATUS_TEKSTER = [
   "Setter sammen resultatet …",
 ];
 
-const bilder = { forfra: null, profil: null };
-const forhandsUrler = { forfra: null, profil: null };
 let opptatt = false;
 
 const skjema = document.getElementById("skjema");
@@ -49,156 +23,43 @@ const lasterBoks = document.getElementById("laster");
 const lasterTekst = document.getElementById("laster-tekst");
 const feilBoks = document.getElementById("feil");
 const resultatBoks = document.getElementById("resultat");
-const felter = {
-  forfra: document.querySelector('[data-felt="forfra"]'),
-  profil: document.querySelector('[data-felt="profil"]'),
+const sammenlignBoks = document.getElementById("sammenlign-innhold");
+const sider = {
+  vurdering: document.getElementById("side-vurdering"),
+  sammenlign: document.getElementById("side-sammenlign"),
+};
+const faner = {
+  vurdering: document.getElementById("fane-vurdering"),
+  sammenlign: document.getElementById("fane-sammenlign"),
 };
 
-// --- små hjelpere ---
+// --- faner ---
 
-function el(tag, klasse, tekst) {
-  const element = document.createElement(tag);
-  if (klasse) element.className = klasse;
-  if (tekst !== undefined) element.textContent = tekst;
-  return element;
+function oppdaterFaneTeller() {
+  faner.sammenlign.textContent = `Sammenlign (${hentAlle().length})`;
 }
 
-function formaterScore(score) {
-  return score.toLocaleString("nb-NO", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+function visFane(navn) {
+  Object.keys(sider).forEach((side) => {
+    const aktiv = side === navn;
+    sider[side].hidden = !aktiv;
+    faner[side].setAttribute("aria-selected", String(aktiv));
+  });
+  if (navn === "sammenlign") visSammenligning(sammenlignBoks, sammenlignHandlinger);
 }
 
-function nivaa(score) {
-  if (score < 4.5) return "lav";
-  if (score < 5.6) return "midt";
-  return "hoy";
-}
+const sammenlignHandlinger = {
+  onApne: apneLagret,
+  onEndring: () => {
+    oppdaterFaneTeller();
+    visSammenligning(sammenlignBoks, sammenlignHandlinger);
+  },
+};
 
-function scoreEtikett(score) {
-  return SCORE_ETIKETTER.find(([grense]) => score < grense)[1];
-}
-
-// --- opplasting og forhåndsvisning ---
-
-function visFeltFeil(navn, tekst) {
-  const boks = felter[navn].querySelector(".felt-feil");
-  boks.textContent = tekst;
-  boks.hidden = !tekst;
-}
+// --- tilstand og feil ---
 
 function oppdaterKnapp() {
   vurderKnapp.disabled = !bilder.forfra || opptatt;
-}
-
-function lastBilde(fil) {
-  const url = URL.createObjectURL(fil);
-  const bilde = new Image();
-  bilde.src = url;
-  return bilde.decode().then(
-    () => { URL.revokeObjectURL(url); return bilde; },
-    (feil) => { URL.revokeObjectURL(url); throw feil; },
-  );
-}
-
-// Skalerer ned og koder om til JPEG. Det holder bildet under 5 MB og fjerner EXIF (f.eks. posisjon).
-async function skalerNed(fil) {
-  const bilde = await lastBilde(fil);
-  const skala = Math.min(1, MAKS_SIDE_PX / Math.max(bilde.naturalWidth, bilde.naturalHeight));
-  const lerret = document.createElement("canvas");
-  lerret.width = Math.round(bilde.naturalWidth * skala);
-  lerret.height = Math.round(bilde.naturalHeight * skala);
-  const tegn = lerret.getContext("2d");
-  tegn.fillStyle = "#ffffff";
-  tegn.fillRect(0, 0, lerret.width, lerret.height);
-  tegn.drawImage(bilde, 0, 0, lerret.width, lerret.height);
-  return new Promise((ok, feil) => {
-    lerret.toBlob((blob) => (blob ? ok(blob) : feil(new Error("toBlob"))), "image/jpeg", 0.9);
-  });
-}
-
-function settForhandsvisning(navn, blob) {
-  const felt = felter[navn];
-  const bilde = felt.querySelector(".forhandsvisning");
-  if (forhandsUrler[navn]) URL.revokeObjectURL(forhandsUrler[navn]);
-  forhandsUrler[navn] = blob ? URL.createObjectURL(blob) : null;
-  bilde.src = forhandsUrler[navn] || "";
-  bilde.hidden = !blob;
-  felt.querySelector(".slipp-tom").hidden = Boolean(blob);
-  felt.querySelector(".slipp").classList.toggle("har-bilde", Boolean(blob));
-  felt.querySelector(".fjern").hidden = !blob;
-}
-
-async function velgFil(navn, fil) {
-  visFeltFeil(navn, "");
-  if (!TILLATTE_TYPER.includes(fil.type)) {
-    visFeltFeil(navn, "Bildet må være jpg, png eller webp.");
-    return;
-  }
-  if (fil.size > MAKS_ORIGINAL_BYTES) {
-    visFeltFeil(navn, "Bildet er større enn 15 MB.");
-    return;
-  }
-  try {
-    const blob = await skalerNed(fil);
-    if (blob.size > MAKS_SENDT_BYTES) {
-      visFeltFeil(navn, "Bildet er fortsatt større enn 5 MB etter nedskalering.");
-      return;
-    }
-    bilder[navn] = blob;
-    settForhandsvisning(navn, blob);
-  } catch (feil) {
-    visFeltFeil(navn, "Kunne ikke lese bildet. Prøv et annet bilde.");
-  }
-  oppdaterKnapp();
-}
-
-function fjernBilde(navn) {
-  bilder[navn] = null;
-  settForhandsvisning(navn, null);
-  visFeltFeil(navn, "");
-  felter[navn].querySelector("input").value = "";
-  oppdaterKnapp();
-}
-
-function kobleFelt(navn) {
-  const felt = felter[navn];
-  const slipp = felt.querySelector(".slipp");
-  const input = felt.querySelector("input");
-
-  input.addEventListener("change", () => {
-    if (input.files.length > 0) velgFil(navn, input.files[0]);
-  });
-  felt.querySelector(".fjern").addEventListener("click", () => fjernBilde(navn));
-
-  ["dragenter", "dragover"].forEach((hendelse) =>
-    slipp.addEventListener(hendelse, (e) => {
-      e.preventDefault();
-      slipp.classList.add("over");
-    }),
-  );
-  ["dragleave", "drop"].forEach((hendelse) =>
-    slipp.addEventListener(hendelse, () => slipp.classList.remove("over")),
-  );
-  slipp.addEventListener("drop", (e) => {
-    e.preventDefault();
-    if (e.dataTransfer.files.length > 0) velgFil(navn, e.dataTransfer.files[0]);
-  });
-}
-
-// Hindrer at nettleseren åpner bildet hvis det slippes utenfor feltene.
-["dragover", "drop"].forEach((hendelse) =>
-  window.addEventListener(hendelse, (e) => e.preventDefault()),
-);
-
-// --- laste-indikator og feil ---
-
-function startStatus() {
-  let indeks = 0;
-  lasterTekst.textContent = STATUS_TEKSTER[0];
-  const id = setInterval(() => {
-    indeks = Math.min(indeks + 1, STATUS_TEKSTER.length - 1);
-    lasterTekst.textContent = STATUS_TEKSTER[indeks];
-  }, STATUS_MS);
-  return () => clearInterval(id);
 }
 
 function settOpptatt(verdi) {
@@ -218,112 +79,74 @@ function skjulFeilOgResultat() {
   resultatBoks.replaceChildren();
 }
 
-// --- visning av resultatet ---
-
-function lagTotal(total) {
-  const boks = el("section", "total");
-  boks.append(el("p", "total-overskrift", "Samlet score"));
-  const ring = el("div", "ring nivaa-" + nivaa(total));
-  ring.style.setProperty("--andel", String(total * 10));
-  ring.style.setProperty("--farge", `var(--${nivaa(total)})`);
-  const inni = el("div", "ring-inni");
-  const tall = el("p", "total-tall", formaterScore(total));
-  tall.append(el("span", "total-av", "av 10"));
-  inni.append(tall);
-  ring.append(inni);
-  boks.append(
-    ring,
-    el("p", "total-etikett", scoreEtikett(total)),
-    el("p", "total-forklaring", "5,0 er gjennomsnittet. Ansiktsstruktur teller 60 % og de øvrige kategoriene 40 %."),
-  );
-  return boks;
+function startStatus() {
+  let indeks = 0;
+  lasterTekst.textContent = STATUS_TEKSTER[0];
+  const id = setInterval(() => {
+    indeks = Math.min(indeks + 1, STATUS_TEKSTER.length - 1);
+    lasterTekst.textContent = STATUS_TEKSTER[indeks];
+  }, STATUS_MS);
+  return () => clearInterval(id);
 }
 
-function lagUsikkerhet(tekst) {
-  const boks = el("div", "usikkerhet");
-  boks.append(el("strong", "", "Usikkerhet: "), document.createTextNode(tekst));
-  return boks;
-}
+// --- resultat og lagring ---
 
-function lagKort(tittel, delvurdering) {
-  const kort = el("article", "kort");
-  const topp = el("div", "kort-topp");
-  topp.append(el("h3", "", tittel));
-  if (delvurdering.score === null) {
-    topp.append(el("span", "kort-score ingen", "Ikke vurderbar"));
-    kort.append(topp);
-  } else {
-    topp.append(el("span", "kort-score nivaa-" + nivaa(delvurdering.score), formaterScore(delvurdering.score)));
-    const bar = el("div", "bar");
-    const fyll = el("div", "bar-fyll nivaa-" + nivaa(delvurdering.score));
-    fyll.style.width = delvurdering.score * 10 + "%";
-    bar.append(fyll, el("i", "bar-snitt"));
-    kort.append(topp, bar);
-  }
-  kort.append(el("p", "begrunnelse", delvurdering.begrunnelse));
-  return kort;
-}
+function lagLagreRad(resultat, medProfil) {
+  const standardNavn = `Person ${hentAlle().length + 1}`;
+  const rad = el("form", "lagre-rad");
+  const felt = el("input");
+  felt.type = "text";
+  felt.maxLength = 40;
+  felt.value = standardNavn;
+  felt.autocomplete = "off";
+  felt.setAttribute("aria-label", "Navn på personen");
+  const knapp = el("button", "knapp dempet", "Lagre til sammenligning");
+  knapp.type = "submit";
+  const status = el("span", "lagre-status");
+  status.setAttribute("role", "status");
+  rad.append(felt, knapp, status);
 
-function lagGruppe(tittel, felterListe, data) {
-  const gruppe = el("section", "gruppe");
-  const rutenett = el("div", "kort-rutenett");
-  felterListe.forEach(([nokkel, navn]) => rutenett.append(lagKort(navn, data[nokkel])));
-  gruppe.append(el("h2", "gruppe-tittel", tittel), rutenett);
-  return gruppe;
-}
-
-function lagPunktBoks(klasse, tittel, elementer) {
-  const boks = el("div", "punkt-boks " + klasse);
-  boks.append(el("h2", "", tittel));
-  const liste = el("ul");
-  elementer.forEach((li) => liste.append(li));
-  if (elementer.length === 0) liste.append(el("li", "", "Ingen."));
-  boks.append(liste);
-  return boks;
-}
-
-function lagPunkter(resultat) {
-  const sterke = resultat.sterke_punkter.map((tekst) => {
-    const li = el("li");
-    li.append(el("p", "", tekst));
-    return li;
+  rad.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const svar = lagreNy({ navn: felt.value.trim() || standardNavn, medProfil, resultat });
+    status.classList.toggle("feil", !svar.ok);
+    status.textContent = svar.ok ? "Lagret. Se fanen Sammenlign." : svar.feil;
+    if (svar.ok) {
+      knapp.disabled = true;
+      felt.disabled = true;
+      oppdaterFaneTeller();
+    }
   });
-  const svake = resultat.svake_punkter.map((p) => {
-    const li = el("li");
-    const tips = el("p", "tips");
-    tips.append(el("strong", "", "Tips: "), document.createTextNode(p.tips));
-    li.append(el("p", "", p.punkt), tips);
-    return li;
-  });
-  const rad = el("section", "punkter");
-  rad.append(
-    lagPunktBoks("sterk", "Sterkeste punkter", sterke),
-    lagPunktBoks("svak", "Svakeste punkter", svake),
-  );
   return rad;
 }
 
-function visResultat(resultat) {
-  const deler = [lagTotal(resultat.total)];
-  if (resultat.usikkerhet) deler.push(lagUsikkerhet(resultat.usikkerhet));
-  deler.push(
-    lagGruppe("Ansiktsstruktur", ANSIKT_FELT, resultat.ansiktsstruktur),
-    lagGruppe("Øvrige kategorier", KATEGORI_FELT, resultat.kategorier),
-    lagPunkter(resultat),
+// kontekst: { medProfil } for en ny vurdering, eller { lagret: true, navn } for en lagret en
+function visResultat(resultat, kontekst) {
+  const bunn = el("div", "bunn");
+  bunn.append(
+    kontekst.lagret
+      ? el("p", "liten", `Lagret vurdering: ${kontekst.navn}`)
+      : lagLagreRad(resultat, kontekst.medProfil),
   );
-  const ny = el("button", "knapp dempet ny", "Ny vurdering");
+  const ny = el("button", "knapp dempet", "Ny vurdering");
   ny.type = "button";
   ny.addEventListener("click", nyVurdering);
-  deler.push(ny);
-  resultatBoks.replaceChildren(...deler);
+  bunn.append(ny);
+
+  resultatBoks.replaceChildren(...lagResultatDeler(resultat), bunn);
   resultatBoks.hidden = false;
   resultatBoks.scrollIntoView({ block: "start" });
 }
 
+function apneLagret(oppforing) {
+  skjulFeilOgResultat();
+  visFane("vurdering");
+  visResultat(oppforing.resultat, { lagret: true, navn: oppforing.navn });
+}
+
 function nyVurdering() {
   skjulFeilOgResultat();
-  fjernBilde("forfra");
-  fjernBilde("profil");
+  nullstillBilder();
   window.scrollTo({ top: 0 });
 }
 
@@ -332,6 +155,7 @@ function nyVurdering() {
 async function sendInn(e) {
   e.preventDefault();
   if (!bilder.forfra || opptatt) return;
+  const medProfil = Boolean(bilder.profil);
   skjulFeilOgResultat();
   settOpptatt(true);
   const stoppStatus = startStatus();
@@ -346,7 +170,7 @@ async function sendInn(e) {
     });
     const json = await svar.json().catch(() => null);
     if (svar.ok && json) {
-      visResultat(json);
+      visResultat(json, { medProfil });
     } else {
       visFeil((json && json.feil) || "Noe gikk galt. Prøv igjen.");
     }
@@ -359,6 +183,7 @@ async function sendInn(e) {
   }
 }
 
-kobleFelt("forfra");
-kobleFelt("profil");
+initOpplasting(oppdaterKnapp);
 skjema.addEventListener("submit", sendInn);
+Object.keys(faner).forEach((navn) => faner[navn].addEventListener("click", () => visFane(navn)));
+oppdaterFaneTeller();

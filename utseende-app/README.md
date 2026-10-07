@@ -4,6 +4,8 @@ Lokal nettapp som vurderer utseende fra bilder. Du laster opp ett bilde rett for
 profil, og Claude gir score fra 1 til 10 med detaljert begrunnelse for ansiktsstruktur, hår, skjegg,
 hud, stil og holdning, pluss sterke og svake punkter med trygge tips.
 
+Du kan lagre vurderinger av flere personer og sammenligne dem side om side i fanen **Sammenlign**.
+
 Appen er laget for bilder av voksne (18 år og eldre). Den er en modells subjektive vurdering, ikke en
 objektiv måling.
 
@@ -57,6 +59,20 @@ python app.py
   Scorene er sammenlignbare mellom personer fordi kriteriene er faste, men vær forsiktig med å
   tolke forskjeller på noen tideler.
 
+## Sammenligning av personer
+
+1. Gjør en vurdering. Under resultatet skriver du et navn og trykker **Lagre til sammenligning**.
+2. Gjenta for flere personer. Fanen **Sammenlign (n)** viser alle lagrede personer side om side, med
+   høyeste totalscore til venstre og høyeste score i hver rad uthevet. «Åpne» viser hele den lagrede
+   vurderingen igjen, og «Fjern» sletter én person. «Fjern alle» tømmer alt.
+3. Vurderinger gjort **uten profilbilde** er merket, fordi kjevelinje, hake og proporsjoner er mer
+   usikre uten profil. Sammenlign dem med forsiktighet mot vurderinger med profil.
+
+Det som lagres er scorene og tekstene fra vurderingen og navnet du skrev, aldri bildene. Dataene
+ligger i nettleserens lokale lagring (`localStorage`) på denne maskinen og sendes ingen steder. De er
+knyttet til adressen og porten appen kjører på, så de er borte hvis du bytter `PORT` eller nettleser,
+eller tømmer nettleserdata. Du kan lagre maks 30 personer.
+
 ## Personvern
 
 - Bildene lagres **ikke** på disk eller i database. Serveren leser dem i minnet og sender dem videre
@@ -86,7 +102,8 @@ pytest
 ```
 
 Testene bruker en falsk Claude-klient og gjør ingen ekte API-kall. De dekker validering, vektet
-totalscore, feilveier og at opplastinger ikke havner på disk.
+totalscore, feilveier og at opplastinger ikke havner på disk. De dekker backend. Frontend
+(opplasting, visning og sammenligning) har ingen automatiske tester i repoet.
 
 ## Filer
 
@@ -96,6 +113,12 @@ vurdering.py       systemprompt, JSON-skjema, Claude-kall, validering og totalsc
 bilder.py          lesing og validering av opplastede bilder
 feil.py            feiltype med melding som kan vises til brukeren
 templates/         index.html
-static/            style.css og app.js
+static/            style.css og JavaScript-moduler:
+                     app.js         innsending, lasteindikator, faner
+                     opplasting.js  dra-og-slipp, validering og nedskalering av bilder
+                     visning.js     resultatkortene
+                     sammenlign.js  sammenligningstabellen
+                     lagring.js     lagring av vurderinger i nettleseren
+                     felles.js      felles konstanter og hjelpere
 tests/             pytest-tester
 ```
