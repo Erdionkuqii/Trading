@@ -13,6 +13,20 @@ objektiv måling.
 
 Krever Python 3.10 eller nyere og en API-nøkkel fra Anthropic.
 
+### Enklest: startfilen
+
+Startfilen lager Python-miljø, installerer det appen trenger, hjelper deg med API-nøkkelen og
+åpner nettleseren.
+
+- **Windows:** dobbeltklikk `start.bat`. (Ikke testet på Windows ennå.)
+- **Mac/Linux:** åpne Terminal, skriv `bash ` (med mellomrom), dra `start.sh` inn i vinduet og trykk
+  Enter. Har du hentet koden med `git clone`, kan du også kjøre `./start.sh`.
+
+Første gang åpnes filen `.env`. Lim inn API-nøkkelen etter `ANTHROPIC_API_KEY=`, lagre, og kjør
+startfilen på nytt.
+
+### Manuelt
+
 ```bash
 cd utseende-app
 python -m venv .venv

@@ -2,6 +2,8 @@
 import io
 import logging
 import os
+import threading
+import webbrowser
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -66,6 +68,8 @@ def ikke_cache_api(respons):
 
 
 if __name__ == "__main__":
+    port = int(os.environ.get("PORT", "5000"))
     if not os.environ.get("ANTHROPIC_API_KEY"):
         print("Advarsel: ANTHROPIC_API_KEY mangler. Legg den i .env (se README).")
-    app.run(host="127.0.0.1", port=int(os.environ.get("PORT", "5000")))
+    threading.Timer(1.0, webbrowser.open, args=[f"http://127.0.0.1:{port}"]).start()
+    app.run(host="127.0.0.1", port=port)
